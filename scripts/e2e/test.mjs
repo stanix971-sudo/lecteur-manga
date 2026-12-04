@@ -108,6 +108,7 @@ for (const mode of target ? ['webtoon', 'rtl'] : []) {
       boxes = await page.evaluate(() => document.querySelectorAll('.tr-box').length);
     }
     // Parcours de quelques pages
+    const seen = boxes;
     await page.evaluate(async (mode) => {
       for (let k = 0; k < 4; k++) {
         if (mode === 'webtoon') document.querySelector('.rd-stage').scrollBy(0, 1500);
@@ -139,7 +140,9 @@ for (const mode of target ? ['webtoon', 'rtl'] : []) {
     log('diagnostic', mode, JSON.stringify(diag));
     const state = await page.evaluate(() => ({ boxes: document.querySelectorAll('.tr-box').length, page: document.querySelector('.rd-pnum') && document.querySelector('.rd-pnum').textContent, sample: Array.from(document.querySelectorAll('.tr-box')).slice(0, 3).map((b) => b.textContent) }));
     await device.screenshot({ path: `e2e-out/lecture-${mode}.png` });
-    state.boxes ? ok(`Lecture + traduction (${mode})`, `${state.boxes} bulles traduites, page ${state.page} : ${state.sample.join(' | ')}`)
+    // Une page sans texte (dessin seul) n'a pas de bulle : on vérifie alors qu'une page précédente en avait.
+    if (!state.boxes && seen && /^0 blocs/.test(diag.direct || '')) ok(`Lecture + traduction (${mode})`, `${seen} bulles traduites au départ ; page ${state.page} sans texte (vérifié)`);
+    else state.boxes ? ok(`Lecture + traduction (${mode})`, `${state.boxes} bulles traduites, page ${state.page} : ${state.sample.join(' | ')}`)
       : ko(`Lecture + traduction (${mode})`, `aucune bulle traduite, page ${state.page} ${JSON.stringify(diag)}`);
   } catch (e) {
     ko(`Lecture + traduction (${mode})`, 'application plantée ou déconnectée : ' + String(e.message || e).slice(0, 200));
