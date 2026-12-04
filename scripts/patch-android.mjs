@@ -14,10 +14,16 @@ const gradle = 'android/app/build.gradle';
 let g = fs.readFileSync(gradle, 'utf8');
 g = g.replace(/versionCode \d+/, `versionCode ${build}`).replace(/versionName "[^"]*"/, `versionName "1.0.${build}"`);
 // Traduction hors ligne (Google ML Kit)
+// (reconnaissance du texte via les services Google Play : modèle non inclus dans l'APK)
 if (!g.includes('com.google.mlkit:translate')) {
   g = g.replace(/dependencies\s*\{/, (m) => `${m}
-    implementation 'com.google.mlkit:text-recognition:16.0.1'
+    implementation 'com.google.android.gms:play-services-mlkit-text-recognition:19.0.1'
     implementation 'com.google.mlkit:translate:17.0.3'`);
+}
+// APK plus léger : uniquement les processeurs des téléphones Android (ARM)
+if (!g.includes('abiFilters')) {
+  g = g.replace(/defaultConfig\s*\{/, (m) => `${m}
+        ndk { abiFilters 'arm64-v8a', 'armeabi-v7a' }`);
 }
 fs.writeFileSync(gradle, g);
 
@@ -30,6 +36,10 @@ const remove = ['ACCESS_COARSE_LOCATION', 'ACCESS_FINE_LOCATION', 'ACCESS_BACKGR
   .map((p) => `    <uses-permission android:name="android.permission.${p}" tools:node="remove" />`)
   .join('\n');
 if (remove) m = m.replace('</manifest>', `${remove}\n</manifest>`);
+// Téléchargement automatique du modèle de lecture du texte par les services Google Play
+if (!m.includes('com.google.mlkit.vision.DEPENDENCIES')) {
+  m = m.replace('</application>', '    <meta-data android:name="com.google.mlkit.vision.DEPENDENCIES" android:value="ocr" />\n    </application>');
+}
 fs.writeFileSync(manifest, m);
 
 console.log(`Android prêt : version 1.0.${build} (${build})`);
