@@ -40,10 +40,8 @@ const remove = ['ACCESS_COARSE_LOCATION', 'ACCESS_FINE_LOCATION', 'ACCESS_BACKGR
   .map((p) => `    <uses-permission android:name="android.permission.${p}" tools:node="remove" />`)
   .join('\n');
 if (remove) m = m.replace('</manifest>', `${remove}\n</manifest>`);
-// Mises à jour installées depuis l'app (Android demande l'accord une seule fois)
-if (!m.includes('REQUEST_INSTALL_PACKAGES')) {
-  m = m.replace('</manifest>', '    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />\n</manifest>');
-}
+// Sécurité : l'app ne doit jamais pouvoir installer d'autres applications elle-même.
+m = m.replace(/\s*<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"[^>]*\/>/g, '');
 // Téléchargement automatique du modèle de lecture du texte par les services Google Play
 if (!m.includes('com.google.mlkit.vision.DEPENDENCIES')) {
   m = m.replace('</application>', '    <meta-data android:name="com.google.mlkit.vision.DEPENDENCIES" android:value="ocr" />\n    </application>');

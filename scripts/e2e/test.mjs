@@ -282,13 +282,18 @@ await step('Mise à jour : téléchargement par l’app', async () => {
   const r = await page.evaluate(async () => {
     if (!MR.native.hasUpdater()) throw new Error('module de mise à jour absent');
     const u = await MR.native.checkApkUpdate();
-    let last = null;
-    const d = await MR.native.downloadUpdate(u.url, u.latestBuild, (p) => (last = p));
-    const st = await MR.native.updaterStatus(u.latestBuild);
-    return { latest: u.latest, ready: d.ready && st.ready, size: d.size, progress: !!last };
+    let refused = false;
+    try { await MR.native.downloadUpdate('https://example.com/autre.apk', u.latestBuild); } catch (e) { refused = true; }
+    await MR.native.downloadUpdate(u.url, u.latestBuild);
+    let st = { state: 'none' };
+    for (let i = 0; i < 90 && st.state !== 'ready' && st.state !== 'failed'; i++) {
+      await new Promise((res) => setTimeout(res, 2000));
+      st = await MR.native.updaterStatus(u.latestBuild);
+    }
+    return { latest: u.latest, ready: st.state === 'ready', state: st.state, refused };
   });
-  if (!r.ready) throw new Error(JSON.stringify(r));
-  return `${r.latest} téléchargée (${Math.round(r.size / 1048576)} Mo), progression ${r.progress ? 'reçue' : 'absente'}`;
+  if (!r.ready || !r.refused) throw new Error(JSON.stringify(r));
+  return `${r.latest} téléchargée par Android ; adresse étrangère refusée`;
 }, 300000);
 pageErrors.length ? ko('Aucune erreur JavaScript', [...new Set(pageErrors)].slice(0, 5).join(' | ')) : ok('Aucune erreur JavaScript');
 

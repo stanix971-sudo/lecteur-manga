@@ -63,9 +63,8 @@
   }
 
   function stripHtml(s) {
-    const d = document.createElement('div');
-    d.innerHTML = s || '';
-    return d.textContent.trim();
+    // DOMParser n'exécute rien (contrairement à innerHTML, où <img onerror> s'exécuterait).
+    return (new DOMParser().parseFromString(String(s || ''), 'text/html').body.textContent || '').trim();
   }
 
   async function unscramble(blob, meta) {

@@ -60,17 +60,13 @@
     async updaterStatus(build) {
       return P('Updater').status({ build });
     },
-    async downloadUpdate(url, build, onProgress) {
-      const U = P('Updater');
-      const h = onProgress ? await U.addListener('progress', onProgress) : null;
-      try {
-        return await U.download({ url, build });
-      } finally {
-        if (h) h.remove();
-      }
+    // Lance le téléchargement par le gestionnaire de téléchargements d'Android.
+    async downloadUpdate(url, build) {
+      return P('Updater').download({ url, build });
     },
-    async installUpdate(build) {
-      return P('Updater').install({ build });
+    // Ouvre les téléchargements d'Android, où l'on touche l'APK pour l'installer.
+    async openDownloads() {
+      return P('Updater').openDownloads();
     },
 
     async checkApkUpdate() {

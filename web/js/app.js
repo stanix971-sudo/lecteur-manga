@@ -528,7 +528,7 @@
       <h2 class="sec">Application</h2>
       <div class="card-box">
         ${info ? `<div class="set-row"><span>Version installée</span><span class="muted">${esc(info.version)} (${esc(info.build)})</span></div>
-          ${MR.native.hasUpdater() ? tog('autoUpdate', 'Mises à jour automatiques', "Télécharge seule la nouvelle version, puis propose de l'installer en un geste") : ''}
+          ${MR.native.hasUpdater() ? tog('autoUpdate', 'Mises à jour automatiques', "Télécharge seule la nouvelle version ; tu confirmes ensuite l'installation") : ''}
           <button class="btn block" id="btn-apk">Rechercher une mise à jour de l'app</button>`
           : `<a class="btn block primary" href="${MR.native.apkUrl}">Télécharger l'application Android (APK)</a>
           <label class="set-col"><span>Proxy (navigateur uniquement, avancé)<small>Ex. https://mon-proxy.exemple/?url={url}</small></span><input type="url" data-set="proxy" value="${esc(s.proxy)}" placeholder="Aucun"></label>`}
@@ -820,19 +820,6 @@
   }
   MR.sheet = sheet;
 
-  // Téléchargement de la mise à jour par l'app elle-même (une seule fois à la fois).
-  let apkDownload = null;
-  function downloadApk(u, onProgress) {
-    if (!apkDownload) {
-      apkDownload = MR.native.downloadUpdate(u.url, u.latestBuild, (p) => {
-        MR.apkProgress = p;
-        if (MR.onApkProgress) MR.onApkProgress(p);
-      }).finally(() => { apkDownload = null; });
-    }
-    MR.onApkProgress = onProgress || null;
-    return apkDownload;
-  }
-
   function showApkUpdate(u, ready) {
     if (MR.native.hasUpdater()) return showApkInstall(u, ready);
     modal(`<h3>Mise à jour disponible : ${esc(u.latest)}</h3>
@@ -842,27 +829,29 @@
   }
   MR.showApkUpdate = showApkUpdate;
 
-  function showApkInstall(u, ready) {
+  // Mise à jour : Android télécharge l'APK (notification « Lecteur Manga »), puis on le touche pour l'installer.
+  function showApkInstall(u, state) {
+    const ready = state === 'ready';
+    const running = state === 'running';
     modal(`<h3>${ready ? 'Mise à jour prête' : 'Mise à jour disponible'} : ${esc(u.latest)}</h3>
-      <p class="muted small" id="apk-msg">${ready ? 'Touche « Installer », puis confirme. Tes séries et ta progression sont conservées.' : `Tu as la version ${esc(u.current)}. L'app télécharge la mise à jour elle-même, puis tu l'installes en un geste.`}</p>
-      <button class="btn primary block" id="apk-go">${ready ? 'Installer' : 'Télécharger et installer'}</button>`, 'Plus tard');
+      <p class="muted small" id="apk-msg">${ready
+        ? 'Touche « Installer », puis « Lecteur-Manga-….apk » et confirme. Tes séries et ta progression sont conservées.'
+        : running
+          ? 'Téléchargement en cours (notification « Lecteur Manga »). Quand il est terminé, touche la notification pour installer.'
+          : `Tu as la version ${esc(u.current)}. Touche « Télécharger » : la notification « Lecteur Manga » t'indiquera quand l'installer.`}</p>
+      <button class="btn primary block" id="apk-go">${ready ? 'Installer' : running ? 'Voir les téléchargements' : 'Télécharger'}</button>`, 'Plus tard');
     const btn = $('#apk-go');
     const msg = $('#apk-msg');
     btn.onclick = async () => {
       btn.disabled = true;
       try {
         const st = await MR.native.updaterStatus(u.latestBuild);
-        if (!st.ready) {
-          btn.textContent = 'Téléchargement…';
-          await downloadApk(u, (p) => {
-            if (p.total > 0 && btn.isConnected) btn.textContent = `Téléchargement… ${Math.round((p.received / p.total) * 100)} %`;
-          });
+        if (st.state === 'ready' || st.state === 'running') await MR.native.openDownloads();
+        else {
+          await MR.native.downloadUpdate(u.url, u.latestBuild);
+          msg.textContent = 'Téléchargement lancé. Touche la notification « Lecteur Manga » quand il est terminé.';
+          btn.textContent = 'Voir les téléchargements';
         }
-        const r = await MR.native.installUpdate(u.latestBuild);
-        if (r && r.needsPermission) {
-          msg.textContent = "Première fois seulement : autorise « Lecteur Manga » à installer des applis, reviens ici puis touche « Installer ».";
-        }
-        btn.textContent = 'Installer';
       } catch (e) {
         msg.textContent = (e && e.message) || 'Mise à jour impossible.';
         btn.textContent = 'Réessayer';
@@ -973,16 +962,17 @@
       const u = await MR.native.checkApkUpdate();
       MR.apkUpdate = u && u.available ? u : null;
       if (MR.apkUpdate && apkShownThisSession !== u.latest) {
-        let ready = false;
-        if (MR.native.hasUpdater() && MR.settings.get().autoUpdate) {
-          // Téléchargement silencieux, puis proposition d'installer.
+        let state = 'none';
+        if (MR.native.hasUpdater()) {
           try {
-            ready = !!(await downloadApk(u)).ready;
-          } catch (e) { ready = false; }
+            state = (await MR.native.updaterStatus(u.latestBuild)).state;
+            // Mises à jour automatiques : Android télécharge la nouvelle version tout seul.
+            if (state !== 'ready' && state !== 'running' && MR.settings.get().autoUpdate) state = (await MR.native.downloadUpdate(u.url, u.latestBuild)).state;
+          } catch (e) { state = 'none'; }
         }
         if (!MR.reader.isOpen()) {
           apkShownThisSession = u.latest;
-          showApkUpdate(u, ready);
+          showApkUpdate(u, state);
         }
       }
       if (route().name === 'library') viewLibrary();
