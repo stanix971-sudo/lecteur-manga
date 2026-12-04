@@ -1,4 +1,5 @@
 name: Application Android (APK)
+# Première publication : 2026-12-04
 
 # L'APK affiche le site publié sur GitHub Pages : les changements de l'interface
 # arrivent automatiquement sans réinstaller. Un nouvel APK n'est construit que
