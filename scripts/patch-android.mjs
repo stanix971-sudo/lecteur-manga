@@ -25,6 +25,9 @@ if (!g.includes('abiFilters') && !process.env.E2E) {
   g = g.replace(/defaultConfig\s*\{/, (m) => `${m}
         ndk { abiFilters 'arm64-v8a', 'armeabi-v7a' }`);
 }
+// Pas de réduction du code (R8) : elle casse Google ML Kit (erreur « NullPointerException » au
+// téléchargement du modèle de traduction). La version de test (debug) et la version publiée sont ainsi identiques.
+g = g.replace(/minifyEnabled true/g, 'minifyEnabled false');
 fs.writeFileSync(gradle, g);
 
 // 3. Permissions : on retire la localisation ajoutée par le plugin de tâche de fond
