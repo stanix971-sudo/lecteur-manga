@@ -701,13 +701,22 @@
     });
   }
 
+  // Langue du texte : celle du chapitre quand la source la donne, sinon détection automatique.
+  function sourceLang() {
+    const l = String((S && S.chapter && S.chapter.lang) || '').toLowerCase().split('-')[0];
+    return /^[a-z]{2}$/.test(l) ? l : 'auto';
+  }
+  const trReadyFor = {};
   function ensureModel() {
+    const from = sourceLang();
+    if (from === 'auto') return Promise.resolve();
+    trReady = trReadyFor[from];
     if (!trReady) {
       const t = setTimeout(() => MR.toast('Préparation de la traduction (téléchargement d’environ 30 Mo la première fois)…', 6000), 800);
-      trReady = MR.native.prepareTranslation('en', 'fr')
+      trReady = trReadyFor[from] = MR.native.prepareTranslation(from, 'fr')
         .finally(() => clearTimeout(t))
         .catch((e) => {
-          trReady = null;
+          delete trReadyFor[from];
           throw e;
         });
     }
@@ -752,7 +761,7 @@
       const objUrl = await loadPage(i);
       if (!objUrl) return { blocks: [] };
       const blob = await shrinkForOcr(await (await fetch(objUrl)).blob());
-      return MR.native.translateImage(await blobToBase64(blob), 'en', 'fr');
+      return MR.native.translateImage(await blobToBase64(blob), sourceLang(), 'fr');
     });
     trChain = job.catch(() => {});
     trCache.set(url, job);
@@ -784,16 +793,51 @@
     delete layer.dataset.skipped;
     if (!translateActive() || !layer.isConnected) return;
     if (layer.closest('.pg-wrap') && +S.pg.img.dataset.i !== i) return;
+    const sampler = colorSampler(layer.parentElement && layer.parentElement.querySelector('img'));
     layer.innerHTML = (res.blocks || []).map((b) => {
-      const padX = 0.012;
-      const padY = 0.006;
+      const padX = 0.015;
+      const padY = 0.008;
       const x = Math.max(0, b.x - padX);
       const y = Math.max(0, b.y - padY);
       const w = Math.min(1 - x, b.w + padX * 2);
       const h = Math.min(1 - y, b.h + padY * 2);
-      return `<div class="tr-box" style="left:${x * 100}%;top:${y * 100}%;width:${w * 100}%;height:${h * 100}%"><span>${esc(b.translated)}</span></div>`;
+      const c = sampler(x, y, w, h);
+      return `<div class="tr-box" style="left:${x * 100}%;top:${y * 100}%;width:${w * 100}%;height:${h * 100}%;background:${c.bg};color:${c.fg}"><span>${esc(b.translated)}</span></div>`;
     }).join('');
     requestAnimationFrame(() => fitBoxes(layer));
+  }
+
+  // Couleur du fond autour du texte (la bulle), pour que la traduction s'y fonde sans cadre.
+  function colorSampler(img) {
+    const fallback = { bg: '#fff', fg: '#111' };
+    if (!img || !img.naturalWidth) return () => fallback;
+    let data, cw, ch;
+    try {
+      cw = 240;
+      ch = Math.max(1, Math.min(4000, Math.round((img.naturalHeight / img.naturalWidth) * cw)));
+      const c = document.createElement('canvas');
+      c.width = cw;
+      c.height = ch;
+      const ctx = c.getContext('2d', { willReadFrequently: true });
+      ctx.drawImage(img, 0, 0, cw, ch);
+      data = ctx.getImageData(0, 0, cw, ch).data;
+    } catch (e) {
+      return () => fallback;
+    }
+    return (x, y, w, h) => {
+      const px = [];
+      const add = (fx, fy) => {
+        const i = (Math.min(ch - 1, Math.max(0, Math.round(fy * ch))) * cw + Math.min(cw - 1, Math.max(0, Math.round(fx * cw)))) * 4;
+        px.push([data[i], data[i + 1], data[i + 2]]);
+      };
+      for (let k = 0; k <= 8; k++) {
+        const t = k / 8;
+        add(x + w * t, y); add(x + w * t, y + h); add(x, y + h * t); add(x + w, y + h * t);
+      }
+      const med = [0, 1, 2].map((j) => px.map((p) => p[j]).sort((a, b) => a - b)[px.length >> 1]);
+      const lum = 0.299 * med[0] + 0.587 * med[1] + 0.114 * med[2];
+      return { bg: `rgb(${med.join(',')})`, fg: lum > 140 ? '#111' : '#fff' };
+    };
   }
 
   // Ajuste la taille du texte pour qu'il tienne dans chaque bulle (en % de la largeur de la page).

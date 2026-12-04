@@ -15,10 +15,11 @@ let g = fs.readFileSync(gradle, 'utf8');
 g = g.replace(/versionCode \d+/, `versionCode ${build}`).replace(/versionName "[^"]*"/, `versionName "1.0.${build}"`);
 // Traduction hors ligne (Google ML Kit)
 // (reconnaissance du texte via les services Google Play : modèle non inclus dans l'APK)
-if (!g.includes('com.google.mlkit:translate')) {
+if (!g.includes('com.google.mlkit:language-id')) {
   g = g.replace(/dependencies\s*\{/, (m) => `${m}
     implementation 'com.google.mlkit:text-recognition:16.0.1'
-    implementation 'com.google.mlkit:translate:17.0.3'`);
+    implementation 'com.google.mlkit:translate:17.0.3'
+    implementation 'com.google.mlkit:language-id:17.0.6'`);
 }
 // APK plus léger : uniquement les processeurs des téléphones Android (ARM)
 if (!g.includes('abiFilters') && !process.env.E2E) {

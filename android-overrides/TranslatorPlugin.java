@@ -16,6 +16,9 @@ import com.google.android.gms.tasks.Tasks;
 import com.google.mlkit.common.MlKitException;
 import com.google.mlkit.common.model.DownloadConditions;
 import com.google.mlkit.common.model.RemoteModelManager;
+import com.google.mlkit.nl.languageid.LanguageIdentification;
+import com.google.mlkit.nl.languageid.LanguageIdentificationOptions;
+import com.google.mlkit.nl.languageid.LanguageIdentifier;
 import com.google.mlkit.nl.translate.TranslateLanguage;
 import com.google.mlkit.nl.translate.TranslateRemoteModel;
 import com.google.mlkit.nl.translate.Translation;
@@ -70,6 +73,23 @@ public class TranslatorPlugin extends Plugin {
     private synchronized TextRecognizer getRecognizer() {
         if (recognizer == null) recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS);
         return recognizer;
+    }
+
+    private LanguageIdentifier langId;
+
+    /** Détecte la langue d'un texte (« en » par défaut si incertain). */
+    private String detectLanguage(String text) {
+        try {
+            synchronized (this) {
+                if (langId == null) langId = LanguageIdentification.getClient(new LanguageIdentificationOptions.Builder().setConfidenceThreshold(0.4f).build());
+            }
+            String code = Tasks.await(langId.identifyLanguage(text), 20, TimeUnit.SECONDS);
+            if (code == null || "und".equals(code)) return "en";
+            return code;
+        } catch (Throwable e) {
+            Log.w(TAG, "detectLanguage", e);
+            return "en";
+        }
     }
 
     /** Explication lisible d'une erreur (avec son code ML Kit), pour pouvoir la diagnostiquer. */
@@ -157,12 +177,80 @@ public class TranslatorPlugin extends Plugin {
     private static class Found {
         String text;
         int l, t, r, b;
+        int lines = 1;
+        float lineH() { return (b - t) / (float) Math.max(1, lines); }
+    }
+
+    /** Deux morceaux de texte appartiennent-ils à la même bulle ? (lignes proches et alignées) */
+    static boolean sameBubble(Found a, Found b) {
+        float lh = Math.min(a.lineH(), b.lineH());
+        float gapY = Math.max(0, Math.max(a.t, b.t) - Math.min(a.b, b.b));
+        if (gapY > lh * 1.1f) return false;
+        int overlapX = Math.min(a.r, b.r) - Math.max(a.l, b.l);
+        if (overlapX > 0) return true;
+        float gapX = -overlapX;
+        float cxA = (a.l + a.r) / 2f, cxB = (b.l + b.r) / 2f;
+        return gapX < lh * 0.8f && Math.abs(cxA - cxB) < Math.max(a.r - a.l, b.r - b.l);
+    }
+
+    /** Regroupe les blocs d'une même bulle, puis remet le texte dans l'ordre de lecture. */
+    static List<Found> group(List<Found> in) {
+        int n = in.size();
+        int[] parent = new int[n];
+        for (int i = 0; i < n; i++) parent[i] = i;
+        for (int i = 0; i < n; i++) {
+            for (int j = i + 1; j < n; j++) {
+                if (sameBubble(in.get(i), in.get(j))) {
+                    int a = find(parent, i), b = find(parent, j);
+                    if (a != b) parent[b] = a;
+                }
+            }
+        }
+        java.util.Map<Integer, List<Found>> groups = new java.util.LinkedHashMap<>();
+        for (int i = 0; i < n; i++) {
+            int root = find(parent, i);
+            List<Found> g = groups.get(root);
+            if (g == null) groups.put(root, g = new ArrayList<>());
+            g.add(in.get(i));
+        }
+        List<Found> out = new ArrayList<>();
+        for (List<Found> g : groups.values()) {
+            g.sort((x, y) -> Math.abs(x.t - y.t) < Math.min(x.lineH(), y.lineH()) / 2 ? x.l - y.l : x.t - y.t);
+            Found m = new Found();
+            m.l = Integer.MAX_VALUE; m.t = Integer.MAX_VALUE; m.r = 0; m.b = 0; m.lines = 0;
+            StringBuilder sb = new StringBuilder();
+            for (Found f : g) {
+                m.l = Math.min(m.l, f.l); m.t = Math.min(m.t, f.t);
+                m.r = Math.max(m.r, f.r); m.b = Math.max(m.b, f.b);
+                m.lines += f.lines;
+                if (sb.length() > 0) sb.append(sb.charAt(sb.length() - 1) == '-' ? "" : " ");
+                sb.append(f.text);
+            }
+            m.text = normalize(sb.toString());
+            if (keep(m.text)) out.add(m);
+        }
+        out.sort((x, y) -> x.t - y.t);
+        return out;
+    }
+
+    private static int find(int[] p, int i) {
+        while (p[i] != i) i = p[i] = p[p[i]];
+        return i;
+    }
+
+    /** Écarte les bruits : lettres isolées, morceaux d'enseigne (« SU »), numéros. */
+    static boolean keep(String text) {
+        String letters = text.replaceAll("[^\\p{L}]", "");
+        if (letters.length() < 2) return false;
+        boolean oneWord = !text.trim().contains(" ");
+        if (oneWord && letters.length() <= 2 && !text.matches(".*[!?.…]$")) return false;
+        return true;
     }
 
     @PluginMethod
     public void translateImage(PluginCall call) {
         final String b64 = call.getString("image");
-        final String from = call.getString("from", "en");
+        final String fromArg = call.getString("from", "auto");
         final String to = call.getString("to", "fr");
         if (b64 == null || b64.isEmpty()) {
             call.reject("Image manquante");
@@ -213,8 +301,9 @@ public class TranslatorPlugin extends Plugin {
                             f.b = r.bottom * sample + y;
                             int cy = (f.t + f.b) / 2;
                             if (cy < keepFrom || cy >= keepTo) continue; // déjà vu dans la tranche voisine
-                            f.text = normalize(blk.getText());
-                            if (f.text.replaceAll("[^\\p{L}]", "").length() < 2) continue;
+                            f.text = blk.getText().replace('\n', ' ').trim();
+                            f.lines = Math.max(1, blk.getLines().size());
+                            if (f.text.isEmpty()) continue;
                             found.add(f);
                         }
                     } finally {
@@ -223,10 +312,27 @@ public class TranslatorPlugin extends Plugin {
                     if (bottom >= h) break;
                 }
 
+                List<Found> bubbles = group(found);
+                JSObject ret = new JSObject();
+                ret.put("width", w);
+                ret.put("height", h);
+                // Langue du texte : connue (langue du chapitre) ou détectée sur la page.
+                String from = fromArg;
+                if (from == null || from.isEmpty() || "auto".equals(from)) {
+                    StringBuilder all = new StringBuilder();
+                    for (Found f : bubbles) all.append(f.text).append(". ");
+                    from = detectLanguage(all.toString());
+                }
+                ret.put("lang", from);
+                JSArray arr = new JSArray();
+                if (bubbles.isEmpty() || from.equals(to) || TranslateLanguage.fromLanguageTag(from) == null) {
+                    ret.put("blocks", arr);
+                    call.resolve(ret);
+                    return;
+                }
                 downloadModel(from, to);
                 Translator t = getTranslator(from, to);
-                JSArray arr = new JSArray();
-                for (Found f : found) {
+                for (Found f : bubbles) {
                     String translated;
                     try {
                         translated = Tasks.await(t.translate(f.text), 30, TimeUnit.SECONDS);
@@ -242,10 +348,7 @@ public class TranslatorPlugin extends Plugin {
                     obj.put("h", (f.b - f.t) / (double) h);
                     arr.put(obj);
                 }
-                JSObject ret = new JSObject();
                 ret.put("blocks", arr);
-                ret.put("width", w);
-                ret.put("height", h);
                 call.resolve(ret);
             } catch (OutOfMemoryError e) {
                 Log.w(TAG, "mémoire insuffisante", e);
@@ -264,5 +367,6 @@ public class TranslatorPlugin extends Plugin {
         worker.shutdownNow();
         if (translator != null) translator.close();
         if (recognizer != null) recognizer.close();
+        if (langId != null) langId.close();
     }
 }

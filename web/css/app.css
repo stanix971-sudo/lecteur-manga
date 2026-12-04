@@ -233,6 +233,6 @@ body.reading #app { display: none; }
 .wt-page .tr-layer { inset: 0; }
 .tr-layer.busy::after { content: "Traduction…"; position: absolute; top: 8px; right: 8px; padding: 2px 8px; border-radius: 8px; background: rgba(0,0,0,.6); color: #fff; font-size: 11px; }
 .tr-box { position: absolute; display: flex; align-items: center; justify-content: center; text-align: center; overflow: hidden;
-  background: rgba(255,255,255,.96); color: #111; border-radius: 6px; padding: 1px 2px; line-height: 1.15; font-weight: 600;
-  font-family: "Comic Neue", "Comic Sans MS", system-ui, sans-serif; overflow-wrap: anywhere; box-shadow: 0 0 0 1px rgba(0,0,0,.08); }
+  background: #fff; color: #111; border-radius: 18%/30%; padding: 2px 4px; line-height: 1.12; font-weight: 700;
+  font-family: "Comic Neue", "Comic Sans MS", system-ui, sans-serif; overflow-wrap: break-word; hyphens: auto; }
 .src-badge { position: absolute; left: 6px; bottom: 6px; padding: 1px 6px; border-radius: 6px; background: rgba(0,0,0,.72); color: #fff; font-size: 10px; font-weight: 700; }
