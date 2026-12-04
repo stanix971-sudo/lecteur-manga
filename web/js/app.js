@@ -508,7 +508,8 @@
       <h2 class="sec">Traduction</h2>
       <div class="card-box">
         ${MR.native.canTranslate()
-          ? tog('translate', 'Traduction automatique', "Traduit en français le texte des bulles des chapitres en anglais, directement sur le téléphone. Le premier usage télécharge environ 30 Mo.")
+          ? tog('translate', 'Traduction automatique', "Traduit en français le texte des bulles des chapitres en anglais, directement sur le téléphone. Le premier usage télécharge environ 30 Mo.") +
+            `<div class="set-row"><span>Modèle de traduction<small id="tr-status">À télécharger une fois (environ 30 Mo, de préférence en Wi-Fi)</small></span><button class="btn small" id="btn-tr-dl">Télécharger</button></div>`
           : `<p class="muted small">La traduction automatique est disponible dans l'application Android (version 1.0.6 ou plus récente).</p>`}
       </div>
 
@@ -555,6 +556,21 @@
         if (name === 'notifications') MR.native.syncBackground();
       };
     });
+    const trBtn = $('#btn-tr-dl');
+    if (trBtn) trBtn.onclick = async () => {
+      const st = $('#tr-status');
+      trBtn.disabled = true;
+      st.textContent = 'Téléchargement en cours… (jusqu’à quelques minutes)';
+      try {
+        await MR.native.prepareTranslation('en', 'fr');
+        st.textContent = 'Prêt : la traduction marche maintenant sans connexion.';
+        trBtn.textContent = 'OK';
+      } catch (e) {
+        st.textContent = (e && e.message) || 'Échec du téléchargement';
+        trBtn.disabled = false;
+        trBtn.textContent = 'Réessayer';
+      }
+    };
     $$('[data-srcurl]').forEach((el) => (el.onchange = async () => {
       const urls = Object.assign({}, MR.settings.get().sourceUrls || {});
       const v = el.value.trim().replace(/\/+$/, '');

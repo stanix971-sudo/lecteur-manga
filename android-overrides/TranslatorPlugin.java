@@ -13,8 +13,11 @@ import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import com.google.android.gms.tasks.Tasks;
+import com.google.mlkit.common.MlKitException;
 import com.google.mlkit.common.model.DownloadConditions;
+import com.google.mlkit.common.model.RemoteModelManager;
 import com.google.mlkit.nl.translate.TranslateLanguage;
+import com.google.mlkit.nl.translate.TranslateRemoteModel;
 import com.google.mlkit.nl.translate.Translation;
 import com.google.mlkit.nl.translate.Translator;
 import com.google.mlkit.nl.translate.TranslatorOptions;
@@ -69,6 +72,47 @@ public class TranslatorPlugin extends Plugin {
         return recognizer;
     }
 
+    /** Explication lisible d'une erreur (avec son code ML Kit), pour pouvoir la diagnostiquer. */
+    static String describe(Throwable e) {
+        Throwable c = e;
+        while ((c instanceof java.util.concurrent.ExecutionException || c instanceof RuntimeException) && c.getCause() != null && c.getCause() != c) c = c.getCause();
+        StringBuilder sb = new StringBuilder(c.getClass().getSimpleName());
+        if (c instanceof MlKitException) sb.append(" code ").append(((MlKitException) c).getErrorCode());
+        if (c.getMessage() != null) sb.append(" : ").append(c.getMessage());
+        if (c.getCause() != null && c.getCause().getMessage() != null) sb.append(" (").append(c.getCause().getMessage()).append(")");
+        String out = sb.toString();
+        return out.length() > 220 ? out.substring(0, 220) : out;
+    }
+
+    /** Télécharge le modèle (~30 Mo, une seule fois), avec deux nouvelles tentatives. */
+    private void downloadModel(String from, String to) throws Exception {
+        Exception last = null;
+        for (int attempt = 0; attempt < 3; attempt++) {
+            try {
+                Tasks.await(getTranslator(from, to).downloadModelIfNeeded(new DownloadConditions.Builder().build()), 10, TimeUnit.MINUTES);
+                return;
+            } catch (Exception e) {
+                last = e;
+                Log.w(TAG, "téléchargement du modèle, essai " + (attempt + 1), e);
+                // Un téléchargement resté bloqué : on efface le modèle partiel avant de réessayer.
+                try {
+                    synchronized (this) {
+                        if (translator != null) translator.close();
+                        translator = null;
+                        pair = "";
+                    }
+                    RemoteModelManager mm = RemoteModelManager.getInstance();
+                    String dst = TranslateLanguage.fromLanguageTag(to);
+                    if (dst != null) Tasks.await(mm.deleteDownloadedModel(new TranslateRemoteModel.Builder(dst).build()), 30, TimeUnit.SECONDS);
+                } catch (Throwable ignored) {
+                    // rien à effacer
+                }
+                Thread.sleep(1500L * (attempt + 1));
+            }
+        }
+        throw last;
+    }
+
     /** Télécharge le modèle de traduction si besoin (~30 Mo, une seule fois). */
     @PluginMethod
     public void prepare(PluginCall call) {
@@ -76,11 +120,11 @@ public class TranslatorPlugin extends Plugin {
         final String to = call.getString("to", "fr");
         worker.execute(() -> {
             try {
-                Tasks.await(getTranslator(from, to).downloadModelIfNeeded(new DownloadConditions.Builder().build()), 10, TimeUnit.MINUTES);
+                downloadModel(from, to);
                 call.resolve();
             } catch (Throwable e) {
                 Log.w(TAG, "prepare", e);
-                call.reject("Téléchargement du modèle de traduction impossible. Vérifie ta connexion.");
+                call.reject("Téléchargement du modèle de traduction impossible [" + describe(e) + "]");
             }
         });
     }
@@ -179,8 +223,8 @@ public class TranslatorPlugin extends Plugin {
                     if (bottom >= h) break;
                 }
 
+                downloadModel(from, to);
                 Translator t = getTranslator(from, to);
-                Tasks.await(t.downloadModelIfNeeded(new DownloadConditions.Builder().build()), 10, TimeUnit.MINUTES);
                 JSArray arr = new JSArray();
                 for (Found f : found) {
                     String translated;
@@ -208,7 +252,7 @@ public class TranslatorPlugin extends Plugin {
                 call.reject("Image trop grande pour la traduction");
             } catch (Throwable e) {
                 Log.w(TAG, "translateImage", e);
-                call.reject("Traduction impossible : " + e.getMessage());
+                call.reject("Traduction impossible [" + describe(e) + "]");
             } finally {
                 if (decoder != null) decoder.recycle();
             }
