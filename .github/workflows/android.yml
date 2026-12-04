@@ -54,7 +54,7 @@ jobs:
 
       - name: Compilation
         working-directory: android
-        run: ./gradlew assembleRelease --no-daemon --stacktrace
+        run: ./gradlew :app:assembleRelease --no-daemon --stacktrace
 
       - name: Signature
         # La clé (android-overrides/signing.jks) est chiffrée : son mot de passe est
