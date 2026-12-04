@@ -68,6 +68,9 @@ jobs:
             echo "::error::Ajoute le secret KEYSTORE_PASSWORD (Settings > Secrets and variables > Actions)."
             exit 1
           fi
+          # Ignore les espaces, retours à la ligne ou guillemets copiés par erreur
+          KEYSTORE_PASSWORD="$(printf '%s' "$KEYSTORE_PASSWORD" | tr -d '[:space:]`"'"'"'')"
+          export KEYSTORE_PASSWORD
           BT="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)"
           "$BT/zipalign" -p -f 4 android/app/build/outputs/apk/release/app-release-unsigned.apk aligned.apk
           "$BT/apksigner" sign --ks android-overrides/signing.jks --ks-pass env:KEYSTORE_PASSWORD --ks-key-alias lecteur --out lecteur-manga.apk aligned.apk
