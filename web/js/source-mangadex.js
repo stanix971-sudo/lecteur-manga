@@ -98,6 +98,9 @@
   const source = {
     id: 'mangadex',
     name: 'MangaDex',
+    langs: null, // selon les réglages
+    hasTypes: true,
+    kinds: [['popular', 'Populaires'], ['latest', 'Mis à jour'], ['new', 'Nouveaux'], ['rating', 'Mieux notés']],
 
     async search(query, { offset = 0, type = '' } = {}) {
       const orig = { manga: ['ja'], manhwa: ['ko'], manhua: ['zh', 'zh-hk'] }[type];
@@ -202,6 +205,7 @@
     },
 
     chapterUrl: (id) => 'https://mangadex.org/chapter/' + id,
+    mangaUrl: (id) => 'https://mangadex.org/title/' + id,
   };
 
   MR.sources = MR.sources || {};

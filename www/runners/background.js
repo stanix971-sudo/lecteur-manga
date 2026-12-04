@@ -42,15 +42,17 @@ addEventListener('checkUpdates', async (resolve, reject) => {
     const st = kvGet('state', null);
     if (!st || !st.enabled || !st.series || !st.series.length) return resolve();
     const now = Date.now();
+    const urls = st.sourceUrls || {};
     const since = new Date((st.lastCheck || now) - 3600 * 1000).toISOString().slice(0, 19);
     const notified = kvGet('notified', []);
     const known = new Set(notified);
     const byId = {};
-    st.series.forEach((s) => (byId[s.id] = s));
+    const md = st.series.filter((s) => !s.source || s.source === 'mangadex');
+    md.forEach((s) => (byId[s.id] = s));
     const fresh = [];
 
-    for (let i = 0; i < st.series.length; i += 100) {
-      const ids = st.series.slice(i, i + 100).map((s) => s.id);
+    for (let i = 0; i < md.length; i += 100) {
+      const ids = md.slice(i, i + 100).map((s) => s.id);
       const q = [];
       ids.forEach((id) => q.push('manga[]=' + id));
       (st.langs || ['fr', 'en']).forEach((l) => q.push('translatedLanguage[]=' + encodeURIComponent(l)));
@@ -68,6 +70,7 @@ addEventListener('checkUpdates', async (resolve, reject) => {
         known.add(c.id);
         const num = c.attributes.chapter;
         fresh.push({
+          key: 'mangadex:' + m.id,
           mangaId: m.id,
           chapterId: c.id,
           num,
@@ -78,6 +81,52 @@ addEventListener('checkUpdates', async (resolve, reject) => {
           at,
           title: s.title,
         });
+      }
+    }
+
+    // FMTeam : liste des chapitres via l'API, comparée à la précédente.
+    for (const s of st.series.filter((x) => x.source === 'fmteam')) {
+      try {
+        const base = (urls.fmteam || 'https://fmteam.fr').replace(/\/+$/, '');
+        const res = await fetch(base + '/api/comics/' + encodeURIComponent(s.id), { headers: { Accept: 'application/json' } });
+        if (!res.ok) continue;
+        const data = await res.json();
+        const chs = (data.comic && data.comic.chapters) || [];
+        const kkey = 'bg-known:' + s.key;
+        const prev = kvGet(kkey, null);
+        if (prev) {
+          const set = new Set(prev);
+          chs.filter((c) => !set.has(c.url) && !known.has(c.url)).forEach((c) => {
+            known.add(c.url);
+            const num = c.chapter != null ? String(c.chapter + (c.subchapter ? parseFloat('0.' + c.subchapter) : 0)) : null;
+            fresh.push({ key: s.key, chapterId: c.url, num, label: c.full_title || ('Chapitre ' + num), shortLabel: num ? 'Ch. ' + num : 'Nouveau', lang: 'fr', group: 'FMTeam', at: now, force: true, title: s.title, mangaId: s.key });
+          });
+        }
+        kvSet(kkey, chs.map((c) => c.url));
+      } catch (e) { /* site indisponible */ }
+    }
+
+    // Anime-Sama : nombre de chapitres par œuvre.
+    for (const s of st.series.filter((x) => x.source === 'animesama')) {
+      for (const title of s.oeuvres || []) {
+        try {
+          const base = (urls.animesama || 'https://anime-sama.to').replace(/\/+$/, '');
+          const res = await fetch(base + '/s2/scans/get_nb_chap_et_img.php?oeuvre=' + encodeURIComponent(title), { headers: { Referer: base + '/', 'X-Requested-With': 'XMLHttpRequest' } });
+          if (!res.ok) continue;
+          const counts = await res.json();
+          const total = Object.keys(counts || {}).length;
+          const ckey = 'bg-count:' + s.key + ':' + title;
+          const prev = kvGet(ckey, null);
+          if (prev != null && total > prev) {
+            for (let i = prev + 1; i <= total; i++) {
+              const id = title + '|' + i;
+              if (known.has(id)) continue;
+              known.add(id);
+              fresh.push({ key: s.key, chapterId: id, num: null, label: 'Nouveau chapitre', shortLabel: 'Nouveau chapitre', lang: 'fr', group: 'Anime-Sama', at: now, force: true, title: s.title, mangaId: s.key });
+            }
+          }
+          kvSet(ckey, total);
+        } catch (e) { /* site indisponible */ }
       }
     }
 

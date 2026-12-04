@@ -1,6 +1,8 @@
 # Lecteur Manga
 
-Application perso pour lire des mangas, manhwas et manhuas depuis **MangaDex**, suivre ses séries et être prévenu des nouveaux chapitres.
+Application perso pour lire des mangas, manhwas et manhuas, suivre ses séries et être prévenu des nouveaux chapitres.
+
+Sources : **MangaDex** (API officielle, FR/EN…), **Anime-Sama** (scans VF), **FMTeam** (VF), **Asura Scans** (EN). Les adresses des sites sont modifiables dans Réglages si un site change de domaine.
 
 - **Application Android (APK)** : c'est la version principale. Elle charge l'interface publiée sur GitHub Pages, donc chaque modification poussée sur GitHub arrive automatiquement dans l'app, sans réinstaller.
 - **Site web** : https://stanix971-sudo.github.io/lecteur-manga/ (même interface). MangaDex bloque la lecture depuis un site tiers dans un navigateur, la lecture complète se fait donc dans l'app Android.
@@ -30,7 +32,7 @@ Application perso pour lire des mangas, manhwas et manhuas depuis **MangaDex**, 
   - zones de tapotement, balayage, curseur de pages, chapitre précédent / suivant, enchaînement automatique ;
   - luminosité, fond noir / gris / blanc, espacement des pages, écran toujours allumé, économie de données ;
   - progression enregistrée à la page près.
-- Notifications de nouveaux chapitres en arrière-plan (environ toutes les 30 min, selon Android).
+- Notifications de nouveaux chapitres en arrière-plan (environ toutes les 30 min, selon Android) pour MangaDex, Anime-Sama et FMTeam ; Asura est vérifié à l'ouverture de l'app.
 - Sauvegarde / restauration des données (Réglages).
 
 ## Structure
@@ -39,7 +41,7 @@ Application perso pour lire des mangas, manhwas et manhuas depuis **MangaDex**, 
 web/                 Interface (HTML/CSS/JS sans compilation) publiée sur GitHub Pages
   js/core.js         Stockage local (IndexedDB), réglages, bibliothèque, progression
   js/net.js          Réseau : client HTTP natif dans l'app, proxy optionnel dans un navigateur
-  js/source-*.js     Sources de contenu (MangaDex). Ajouter une source = un nouveau fichier avec la même interface
+  js/source-*.js     Sources (mangadex, animesama, fmteam, asura). Ajouter une source = un nouveau fichier avec la même interface
   js/reader.js       Lecteur
   js/app.js          Écrans et navigation
 www/                 Fichiers embarqués dans l'APK (page hors connexion, tâche de fond)

@@ -44,7 +44,7 @@
   async function open(r) {
     const token = ++openToken;
     const srcId = r.src || 'mangadex';
-    const source = MR.sources[srcId];
+    const source = MR.sources[srcId] || MR.sources.mangadex;
     const key = MR.key(srcId, r.id);
 
     if (S && S.chapter && S.chapter.id === r.chapterId && S.key === key) return; // déjà ouvert
@@ -56,7 +56,7 @@
 
     let manga, chapters, pages;
     try {
-      [manga, chapters] = await Promise.all([MR.getManga(r.id), MR.getChapters(r.id).catch(() => [])]);
+      [manga, chapters] = await Promise.all([MR.getManga(srcId, r.id), MR.getChapters(srcId, r.id).catch(() => [])]);
       if (token !== openToken) return;
       let chapter = chapters.find((c) => c.id === r.chapterId) || { id: r.chapterId, label: '', shortLabel: '', n: null };
       const s = MR.settings.get();
@@ -90,10 +90,10 @@
       root.innerHTML = `<div class="rd"><div class="rd-loading">
         <p>${e && e.cors ? "MangaDex bloque la lecture dans un navigateur. Utilise l'application Android." : 'Impossible de charger ce chapitre.'}</p>
         <button class="btn" id="rd-retry">Réessayer</button>
-        <button class="btn" id="rd-ext">Ouvrir sur MangaDex</button>
+        <button class="btn" id="rd-ext">Ouvrir sur ${esc(source.name)}</button>
         <button class="btn" id="rd-quit">Retour</button></div></div>`;
       $('#rd-retry').onclick = () => { S = null; open(r); };
-      $('#rd-ext').onclick = () => MR.native.openExternal(MR.sources[srcId].chapterUrl(r.chapterId));
+      $('#rd-ext').onclick = () => MR.native.openExternal(source.chapterUrl(r.chapterId, r.id));
       $('#rd-quit').onclick = quit;
     }
   }
@@ -132,7 +132,13 @@
       if (Date.now() > st.pages.expires) await refreshPages(st);
       const url = st.pages.urls[i];
       try {
-        const u = await MR.net.image(url, { priority, onReport: (info) => st.source.report && st.source.report(url, true, info) });
+        const meta = st.pages.meta && st.pages.meta[i];
+        const u = await MR.net.image(url, {
+          priority,
+          headers: st.source.imageHeaders ? st.source.imageHeaders() : undefined,
+          transform: st.source.transform ? st.source.transform(meta) : null,
+          onReport: (info) => st.source.report && st.source.report(url, true, info),
+        });
         if (u.startsWith('blob:')) st.objectUrls.push(u);
         return u;
       } catch (e) {
@@ -291,7 +297,7 @@
       MR.toast(dir > 0 ? 'Pas de chapitre suivant disponible.' : 'Pas de chapitre précédent.');
       return;
     }
-    location.replace(`#/lire/${S.srcId}/${S.manga.id}/${c.id}${dir < 0 ? '?p=last' : ''}`);
+    location.replace(MR.link.read(S.key, c.id, dir < 0 ? '?p=last' : ''));
   }
 
   function step(d) {
@@ -330,7 +336,7 @@
     const b = $('[data-go-next]', el);
     if (b) b.onclick = (e) => { e.stopPropagation(); goChapter(1); };
     const q = $('[data-quit]', el);
-    if (q) q.onclick = (e) => { e.stopPropagation(); location.replace(`#/manga/${S.srcId}/${S.manga.id}`); };
+    if (q) q.onclick = (e) => { e.stopPropagation(); location.replace(MR.link.manga(S.srcId, S.manga.id)); };
   }
 
   // ---------- Gestes communs (tap, double-tap, pincement) ----------
@@ -683,7 +689,7 @@
       ${tog('showPageNum', 'Numéro de page')}
       ${tog('keepAwake', "Garder l'écran allumé")}
       ${tog('dataSaver', 'Économie de données')}
-      <button class="btn block" id="rd-ext">Ouvrir ce chapitre sur MangaDex</button>
+      <button class="btn block" id="rd-ext">Ouvrir ce chapitre sur ${esc(S.source.name)}</button>
     </div>`;
     const close = () => el.remove();
     el.onclick = (e) => { if (e.target === el) close(); };
@@ -718,7 +724,7 @@
         open(Object.assign({}, r, { page }));
       }
     }));
-    $('#rd-ext', el).onclick = () => MR.native.openExternal(S.source.chapterUrl(S.chapter.id));
+    $('#rd-ext', el).onclick = () => MR.native.openExternal(S.source.chapterUrl(S.chapter.id, S.manga.id));
   }
 
   function handleBack() {

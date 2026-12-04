@@ -60,6 +60,36 @@
     return res.json();
   }
 
+  // Page HTML (sources sans API). Renvoie { text, url } (url finale après redirections).
+  async function text(url, opts = {}) {
+    await throttle();
+    const headers = Object.assign({ Accept: 'text/html,application/xhtml+xml,*/*', 'User-Agent': navigator.userAgent, 'Accept-Language': 'fr-FR,fr;q=0.9,en;q=0.8' }, opts.headers || {});
+    if (native) {
+      const r = await Http.request({ url, method: 'GET', headers, responseType: 'text', connectTimeout: 15000, readTimeout: 25000 });
+      if (r.status >= 400) throw new HttpError(r.status);
+      return { text: typeof r.data === 'string' ? r.data : JSON.stringify(r.data), url: r.url || url };
+    }
+    let res;
+    try {
+      res = await fetch(proxied(url));
+    } catch (e) {
+      const err = new HttpError(0, 'Connexion impossible');
+      err.cors = !MR.settings.get().proxy;
+      throw err;
+    }
+    if (!res.ok) throw new HttpError(res.status);
+    return { text: await res.text(), url };
+  }
+  function html(str, baseUrl) {
+    const doc = new DOMParser().parseFromString(str, 'text/html');
+    if (baseUrl) {
+      const b = doc.createElement('base');
+      b.href = baseUrl;
+      doc.head.prepend(b);
+    }
+    return doc;
+  }
+
   function b64ToBlob(b64, type) {
     const bin = atob(b64);
     const len = bin.length;
@@ -91,13 +121,13 @@
     });
   }
 
-  async function fetchImageBlob(url) {
+  async function fetchImageBlob(url, extraHeaders) {
     const t0 = Date.now();
     if (native) {
       const r = await Http.request({
         url,
         method: 'GET',
-        headers: { 'User-Agent': UA, Accept: 'image/*' },
+        headers: Object.assign({ 'User-Agent': UA, Accept: 'image/*' }, extraHeaders || {}),
         responseType: 'blob',
         connectTimeout: 15000,
         readTimeout: 30000,
@@ -115,15 +145,16 @@
   // Renvoie une URL utilisable dans <img>.
   async function image(url, opts = {}) {
     if (!native && !MR.settings.get().proxy) return url;
-    if (!native) return proxied(url);
-    const r = await enqueue(() => fetchImageBlob(url), opts.priority);
+    if (!native && !opts.transform) return proxied(url);
+    const r = await enqueue(() => fetchImageBlob(url, opts.headers), opts.priority);
     if (opts.onReport) opts.onReport(r);
-    return URL.createObjectURL(r.blob);
+    const blob = opts.transform ? await opts.transform(r.blob) : r.blob;
+    return URL.createObjectURL(blob);
   }
 
   // Couvertures : mises en cache (Cache Storage) pour éviter de les retélécharger.
   const coverMem = new Map();
-  async function cover(url) {
+  async function cover(url, headers) {
     if (!url) return '';
     if (coverMem.has(url)) return coverMem.get(url);
     const p = (async () => {
@@ -132,7 +163,7 @@
         const cache = await caches.open('covers-v1');
         const hit = await cache.match(url);
         if (hit) return URL.createObjectURL(await hit.blob());
-        const r = await enqueue(() => fetchImageBlob(url));
+        const r = await enqueue(() => fetchImageBlob(url, headers));
         cache.put(url, new Response(r.blob, { headers: { 'Content-Type': r.blob.type } })).catch(() => {});
         return URL.createObjectURL(r.blob);
       } catch (e) {
@@ -144,5 +175,5 @@
     return p;
   }
 
-  MR.net = { native, json, image, cover, HttpError, enqueue, fetchImageBlob };
+  MR.net = { native, json, text, html, image, cover, HttpError, enqueue, fetchImageBlob, UA };
 })(self);

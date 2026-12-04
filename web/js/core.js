@@ -52,6 +52,7 @@
     showPageNum: true,
     notifications: true,
     proxy: '',
+    sourceUrls: {},
   };
   let settingsCache = null;
   MR.settings = {

@@ -2,7 +2,14 @@
 (function (g) {
   'use strict';
   const MR = g.MR;
-  const src = MR.sources.mangadex;
+  const SOURCE_ORDER = ['mangadex', 'animesama', 'fmteam', 'asura'];
+  const getSrc = (id) => MR.sources[id] || MR.sources.mangadex;
+  const enc = encodeURIComponent;
+  const splitKey = (key) => { const i = key.indexOf(':'); return [key.slice(0, i), key.slice(i + 1)]; };
+  MR.link = {
+    manga: (srcId, id) => `#/manga/${srcId}/${enc(id)}`,
+    read: (key, chapterId, q = '') => { const [s, id] = splitKey(key); return `#/lire/${s}/${enc(id)}/${enc(chapterId)}${q}`; },
+  };
   const $ = (s, el = document) => el.querySelector(s);
   const $$ = (s, el = document) => Array.from(el.querySelectorAll(s));
   const view = $('#view');
@@ -67,8 +74,9 @@
   function loadCover(img) {
     const u = img.dataset.src;
     if (!u) return;
+    const so = MR.sources[img.dataset.s || (img.dataset.key || '').split(':')[0]];
     MR.net
-      .cover(u)
+      .cover(u, so && so.coverHeaders ? so.coverHeaders() : undefined)
       .then((url) => {
         img.src = url;
         img.classList.add('ok');
@@ -96,8 +104,8 @@
   };
 
   function card(m, extra = '') {
-    return `<a class="card" href="#/manga/${m.source}/${m.id}">
-      <div class="cover"><img data-src="${esc(m.cover)}" alt="" loading="lazy">${extra}</div>
+    return `<a class="card" href="${MR.link.manga(m.source, m.id)}">
+      <div class="cover"><img data-src="${esc(m.cover)}" data-s="${esc(m.source)}" alt="" loading="lazy">${extra}</div>
       <div class="card-title">${esc(m.title)}</div></a>`;
   }
 
@@ -106,18 +114,18 @@
   const chapterCache = new Map();
   MR.cacheManga = (m) => mangaCache.set(m.key, Object.assign({}, mangaCache.get(m.key) || {}, m));
 
-  async function getManga(id) {
-    const key = MR.key('mangadex', id);
+  async function getManga(srcId, id) {
+    const key = MR.key(srcId, id);
     if (mangaCache.has(key) && mangaCache.get(key).description !== undefined) return mangaCache.get(key);
-    const m = await src.manga(id);
+    const m = await getSrc(srcId).manga(id);
     mangaCache.set(key, m);
     return m;
   }
-  async function getChapters(id, force) {
-    const key = MR.key('mangadex', id);
+  async function getChapters(srcId, id, force) {
+    const key = MR.key(srcId, id);
     const c = chapterCache.get(key);
     if (c && !force && Date.now() - c.at < 10 * 60 * 1000) return c.list;
-    const list = await src.chapters(id);
+    const list = await getSrc(srcId).chapters(id);
     chapterCache.set(key, { list, at: Date.now() });
     return list;
   }
@@ -133,7 +141,7 @@
       const k = c.n;
       const cur = best.get(k);
       const rank = (x) => { const i = langs.indexOf(x.lang); return i < 0 ? 99 : i; };
-      if (!cur || rank(c) < rank(cur) || (rank(c) === rank(cur) && c.publishAt > cur.publishAt)) best.set(k, c);
+      if (!cur || rank(c) < rank(cur) || (rank(c) === rank(cur) && String(c.publishAt || '') > String(cur.publishAt || ''))) best.set(k, c);
     }
     return [...best.values(), ...rest];
   }
@@ -144,21 +152,48 @@
   async function checkNewChapters({ manual = false } = {}) {
     if (checking) return checking;
     checking = (async () => {
-      const lib = Object.values(await MR.library.all()).filter((x) => x.source === 'mangadex');
+      const libAll = Object.values(await MR.library.all());
       // Chapitres trouvés en arrière-plan par l'app Android.
       const bg = await MR.native.pullBackground();
       let freshCount = 0;
-      if (bg.length) freshCount += await registerUpdates(bg, lib);
-      if (!lib.length) return freshCount;
-      const lastCheck = (await MR.kv.get('lastCheck')) || Math.min(...lib.map((x) => x.addedAt));
+      if (bg.length) freshCount += await registerUpdates(bg.map((c) => Object.assign({ key: c.key || MR.key('mangadex', c.mangaId) }, c)), libAll);
+      if (!libAll.length) return freshCount;
       const now = Date.now();
-      const chs = await src.newChapters(lib.map((x) => x.id), lastCheck - 3600 * 1000);
-      const items = chs.map((c) => ({
-        mangaId: c.mangaId, chapterId: c.id, label: c.label, shortLabel: c.shortLabel, lang: c.lang, group: c.group, num: c.num, at: Date.parse(c.publishAt),
-      }));
-      freshCount += await registerUpdates(items, lib);
+      let failures = 0;
+
+      // MangaDex : une seule requête pour toutes les séries.
+      const md = libAll.filter((x) => x.source === 'mangadex');
+      if (md.length) {
+        try {
+          const lastCheck = (await MR.kv.get('lastCheck')) || Math.min(...md.map((x) => x.addedAt));
+          const chs = await MR.sources.mangadex.newChapters(md.map((x) => x.id), lastCheck - 3600 * 1000);
+          freshCount += await registerUpdates(chs.map((c) => ({
+            key: MR.key('mangadex', c.mangaId), chapterId: c.id, label: c.label, shortLabel: c.shortLabel, lang: c.lang, group: c.group, num: c.num, at: Date.parse(c.publishAt),
+          })), libAll);
+        } catch (e) { failures++; }
+      }
+
+      // Autres sources : on compare la liste des chapitres avec la précédente.
+      for (const e of libAll.filter((x) => x.source !== 'mangadex' && MR.sources[x.source])) {
+        try {
+          const list = await getChapters(e.source, e.id, true);
+          const knownKey = 'known:' + e.key;
+          const known = await MR.kv.get(knownKey);
+          const ids = list.map((c) => c.id);
+          if (known) {
+            const set = new Set(known);
+            const fresh = list.filter((c) => !set.has(c.id));
+            freshCount += await registerUpdates(fresh.map((c) => ({
+              key: e.key, chapterId: c.id, label: c.label, shortLabel: c.shortLabel, lang: c.lang, group: c.group, num: c.num,
+              at: c.publishAt ? Math.min(Date.parse(c.publishAt) || now, now) : now, force: true,
+            })), libAll);
+          }
+          await MR.kv.set(knownKey, ids);
+        } catch (err) { failures++; }
+      }
       await MR.kv.set('lastCheck', now);
       MR.native.syncBackground();
+      if (failures && manual) toast(failures + ' série(s) non vérifiée(s) (site indisponible).');
       return freshCount;
     })();
     try {
@@ -168,7 +203,7 @@
       refreshDot();
       return n;
     } catch (e) {
-      if (manual) toast(e.cors ? 'Accès MangaDex bloqué dans le navigateur.' : 'Vérification impossible.');
+      if (manual) toast(e.cors ? 'Accès bloqué dans le navigateur.' : 'Vérification impossible.');
       return 0;
     } finally {
       checking = null;
@@ -177,16 +212,22 @@
   MR.checkNewChapters = checkNewChapters;
 
   async function registerUpdates(items, lib) {
-    const byId = Object.fromEntries(lib.map((x) => [x.id, x]));
+    const byKey = Object.fromEntries(lib.map((x) => [x.key, x]));
     const valid = items
-      .filter((c) => byId[c.mangaId] && c.at > byId[c.mangaId].addedAt)
-      .map((c) => Object.assign({}, c, { key: byId[c.mangaId].key, title: byId[c.mangaId].title, cover: byId[c.mangaId].cover, seen: false }));
+      .filter((c) => byKey[c.key] && (c.force || c.at > byKey[c.key].addedAt))
+      .map((c) => {
+        const e = byKey[c.key];
+        const o = Object.assign({}, c, { title: e.title, cover: e.cover, seen: false });
+        delete o.force;
+        return o;
+      });
     const fresh = await MR.updates.add(valid);
     const perKey = {};
     for (const f of fresh) (perKey[f.key] = perKey[f.key] || new Set()).add(f.num || f.chapterId);
     for (const [key, set] of Object.entries(perKey)) {
-      const e = byId[key.split(':')[1]];
-      await MR.library.update(key, { newCount: (e.newCount || 0) + set.size, lastUpdate: Date.now() });
+      const e = byKey[key];
+      e.newCount = (e.newCount || 0) + set.size;
+      await MR.library.update(key, { newCount: e.newCount, lastUpdate: Date.now() });
     }
     return fresh.length;
   }
@@ -224,8 +265,8 @@
     const cont = hist.slice(0, 12);
     view.innerHTML = `${browserBanner()}
       ${cont.length ? `<section><h2 class="sec">Reprendre la lecture</h2><div class="hscroll">
-        ${cont.map((h) => `<a class="resume" href="#/lire/${h.key.replace(':', '/')}/${h.chapterId}">
-          <div class="cover"><img data-src="${esc(h.cover)}" alt=""></div>
+        ${cont.map((h) => `<a class="resume" href="${MR.link.read(h.key, h.chapterId)}">
+          <div class="cover"><img data-src="${esc(h.cover)}" data-key="${esc(h.key)}" alt=""></div>
           <div class="card-title">${esc(h.title)}</div><div class="card-sub">${esc(h.label || '')}</div></a>`).join('')}
       </div></section>` : ''}
       <section><h2 class="sec">Mes séries <span class="muted">${items.length}</span></h2>
@@ -261,10 +302,10 @@
       }
       view.innerHTML = `<div class="row-actions"><button class="btn small" id="btn-clear">Vider la liste</button></div>` +
         Object.entries(groups).map(([day, list]) => `<h2 class="sec">${esc(day)}</h2><div class="list">
-          ${list.map((u) => `<a class="item ${u.seen ? 'seen' : ''}" href="#/lire/${u.key.replace(':', '/')}/${u.chapterId}">
-            <img class="thumb" data-src="${esc(u.cover)}" alt="">
+          ${list.map((u) => `<a class="item ${u.seen ? 'seen' : ''}" href="${MR.link.read(u.key, u.chapterId)}">
+            <img class="thumb" data-src="${esc(u.cover)}" data-key="${esc(u.key)}" alt="">
             <div class="item-body"><div class="item-title">${esc(u.title)}</div>
-            <div class="item-sub">${flag(u.lang)} ${esc(u.label)}${u.group ? ' · ' + esc(u.group) : ''}</div></div>
+            <div class="item-sub">${flag(u.lang)} ${esc(u.label)}${MR.sources[u.key.split(':')[0]] && u.key.split(':')[0] !== 'mangadex' ? ' · ' + esc(MR.sources[u.key.split(':')[0]].name) : ''}${u.group ? ' · ' + esc(u.group) : ''}</div></div>
             <span class="muted small">${new Date(u.at).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}</span></a>`).join('')}
           </div>`).join('');
       $('#btn-clear').onclick = async () => { await MR.updates.clear(); viewUpdates(); };
@@ -277,14 +318,18 @@
     };
   }
 
-  const exploreState = { q: '', type: '', kind: 'popular', items: [], total: 0, scroll: 0 };
+  const exploreState = { source: localStorage.getItem('exploreSource') || 'mangadex', q: '', type: '', kind: 'popular', items: [], total: 0, scroll: 0 };
   async function viewExplore() {
     setTop('Explorer');
     const st = exploreState;
+    if (!MR.sources[st.source]) st.source = 'mangadex';
+    const so = getSrc(st.source);
+    if (!so.kinds.some(([k]) => k === st.kind)) st.kind = so.kinds[0][0];
     view.innerHTML = `${browserBanner()}
-      <div class="search"><input id="q" type="search" placeholder="Rechercher un manga, manhwa…" value="${esc(st.q)}" enterkeyhint="search" autocomplete="off"></div>
-      <div class="chips" id="types">${[['', 'Tous'], ['manga', 'Manga'], ['manhwa', 'Manhwa'], ['manhua', 'Manhua']].map(([k, l]) => `<button class="chip ${st.type === k ? 'on' : ''}" data-k="${k}">${l}</button>`).join('')}</div>
-      <div class="chips" id="kinds" ${st.q ? 'hidden' : ''}>${[['popular', 'Populaires'], ['latest', 'Mis à jour'], ['new', 'Nouveaux'], ['rating', 'Mieux notés']].map(([k, l]) => `<button class="chip ${st.kind === k ? 'on' : ''}" data-k="${k}">${l}</button>`).join('')}</div>
+      <div class="chips" id="sources">${SOURCE_ORDER.filter((k) => MR.sources[k]).map((k) => `<button class="chip ${st.source === k ? 'on' : ''}" data-k="${k}">${esc(MR.sources[k].name)}${MR.sources[k].langs ? ' ' + MR.sources[k].langs.map(flag).join('') : ''}</button>`).join('')}</div>
+      <div class="search"><input id="q" type="search" placeholder="Rechercher sur ${esc(so.name)}…" value="${esc(st.q)}" enterkeyhint="search" autocomplete="off"></div>
+      ${so.hasTypes ? `<div class="chips" id="types">${[['', 'Tous'], ['manga', 'Manga'], ['manhwa', 'Manhwa'], ['manhua', 'Manhua']].map(([k, l]) => `<button class="chip ${st.type === k ? 'on' : ''}" data-k="${k}">${l}</button>`).join('')}</div>` : ''}
+      <div class="chips" id="kinds" ${st.q ? 'hidden' : ''}>${so.kinds.map(([k, l]) => `<button class="chip ${st.kind === k ? 'on' : ''}" data-k="${k}">${l}</button>`).join('')}</div>
       <div id="results"></div>`;
     const results = $('#results');
     let reqId = 0;
@@ -298,7 +343,7 @@
       }
       try {
         const opts = { offset: st.items.length, type: st.type };
-        const r = st.q ? await src.search(st.q, opts) : await src.list(st.kind, opts);
+        const r = st.q ? await so.search(st.q, opts) : await so.list(st.kind, opts);
         if (my !== reqId) return;
         r.items.forEach(MR.cacheManga);
         st.items = st.items.concat(r.items);
@@ -330,6 +375,14 @@
     });
     $('#q').addEventListener('keydown', (e) => { if (e.key === 'Enter') e.target.blur(); });
     $$('#types .chip').forEach((b) => (b.onclick = () => { st.type = b.dataset.k; $$('#types .chip').forEach((x) => x.classList.toggle('on', x === b)); load(true); }));
+    $$('#sources .chip').forEach((b) => (b.onclick = () => {
+      if (st.source === b.dataset.k) return;
+      st.source = b.dataset.k;
+      localStorage.setItem('exploreSource', st.source);
+      st.items = [];
+      st.type = '';
+      viewExplore();
+    }));
     $$('#kinds .chip').forEach((b) => (b.onclick = () => { st.kind = b.dataset.k; $$('#kinds .chip').forEach((x) => x.classList.toggle('on', x === b)); load(true); }));
 
     if (st.items.length) {
@@ -343,8 +396,8 @@
     const hist = await MR.history.all();
     view.innerHTML = hist.length
       ? `<div class="list">${hist.map((h) => `<div class="item">
-          <a class="item-link" href="#/lire/${h.key.replace(':', '/')}/${h.chapterId}">
-            <img class="thumb" data-src="${esc(h.cover)}" alt="">
+          <a class="item-link" href="${MR.link.read(h.key, h.chapterId)}">
+            <img class="thumb" data-src="${esc(h.cover)}" data-key="${esc(h.key)}" alt="">
             <div class="item-body"><div class="item-title">${esc(h.title)}</div>
             <div class="item-sub">${esc(h.label || '')}${h.page != null && h.total ? ` · page ${h.page + 1}/${h.total}` : ''}</div>
             <div class="item-sub muted">${ago(h.at)}</div></div></a>
@@ -367,6 +420,12 @@
       <h2 class="sec">Langues des chapitres</h2>
       <div class="card-box"><p class="muted small">Dans l'ordre de préférence : la première langue cochée est prioritaire.</p>
         <div class="chips wrap" id="langs">${LANGS.map((l) => `<button class="chip ${s.langs.includes(l) ? 'on' : ''}" data-l="${l}">${flag(l)} ${LANG_NAMES[l]}${s.langs.includes(l) ? ` <b>${s.langs.indexOf(l) + 1}</b>` : ''}</button>`).join('')}</div></div>
+
+      <h2 class="sec">Sources</h2>
+      <div class="card-box"><p class="muted small">Les langues ci-dessus concernent MangaDex. Si un site change d'adresse, corrige-la ici.</p>
+        ${[['animesama', 'Anime-Sama', 'https://anime-sama.to'], ['fmteam', 'FMTeam', 'https://fmteam.fr'], ['asura', 'Asura Scans', 'https://asurascans.com']].map(([k, l, d]) =>
+          `<label class="set-col"><span>${l}</span><input type="url" data-srcurl="${k}" value="${esc((s.sourceUrls || {})[k] || '')}" placeholder="${d}"></label>`).join('')}
+      </div>
 
       <h2 class="sec">Lecteur (par défaut)</h2>
       <div class="card-box">
@@ -423,6 +482,16 @@
         if (name === 'notifications') MR.native.syncBackground();
       };
     });
+    $$('[data-srcurl]').forEach((el) => (el.onchange = async () => {
+      const urls = Object.assign({}, MR.settings.get().sourceUrls || {});
+      const v = el.value.trim().replace(/\/+$/, '');
+      if (v) urls[el.dataset.srcurl] = v;
+      else delete urls[el.dataset.srcurl];
+      await MR.settings.set({ sourceUrls: urls });
+      chapterCache.clear();
+      exploreState.items = [];
+      toast('Adresse enregistrée.');
+    }));
     $$('#langs .chip').forEach((b) => (b.onclick = async () => {
       let langs = MR.settings.get().langs.slice();
       const l = b.dataset.l;
@@ -478,13 +547,13 @@
   // ---------- Fiche série ----------
   async function viewManga(srcId, id) {
     const key = MR.key(srcId, id);
-    setTop('', `<button class="icon-btn" id="btn-web" aria-label="Ouvrir sur MangaDex">${ICON.web}</button>`, true);
+    setTop('', `<button class="icon-btn" id="btn-web" aria-label="Ouvrir sur le site">${ICON.web}</button>`, true);
     const cached = mangaCache.get(key) || (await MR.library.get(key));
     view.innerHTML = '<div class="spinner"></div>';
     if (cached) renderHead(cached, null);
     let m;
     try {
-      m = await getManga(id);
+      m = await getManga(srcId, id);
     } catch (e) {
       view.innerHTML = '';
       view.appendChild(errorBox(e, () => viewManga(srcId, id)));
@@ -497,17 +566,17 @@
       refreshDot();
     }
     renderHead(m, true);
-    $('#btn-web').onclick = () => MR.native.openExternal(m.url);
+    $('#btn-web').onclick = () => m.url && MR.native.openExternal(m.url);
     loadChapters(m);
   }
 
   function renderHead(m, full) {
     view.innerHTML = `
-      <div class="hero"><div class="hero-bg"><img data-src="${esc(m.cover)}" alt=""></div>
-        <div class="hero-in"><div class="cover big"><img data-src="${esc(m.coverLarge || m.cover)}" alt=""></div>
+      <div class="hero"><div class="hero-bg"><img data-src="${esc(m.cover)}" data-s="${esc(m.source)}" alt=""></div>
+        <div class="hero-in"><div class="cover big"><img data-src="${esc(m.coverLarge || m.cover)}" data-s="${esc(m.source)}" alt=""></div>
         <div class="hero-meta"><h2>${esc(m.title)}</h2>
           ${m.authors && m.authors.length ? `<p class="muted">${esc(m.authors.join(', '))}</p>` : ''}
-          <p class="muted small">${[m.status && STATUS[m.status], m.year, { ja: 'Manga', ko: 'Manhwa', zh: 'Manhua', 'zh-hk': 'Manhua' }[m.origLang]].filter(Boolean).map(esc).join(' · ')}</p>
+          <p class="muted small">${[getSrc(m.source).name, m.status && STATUS[m.status], m.year, { ja: 'Manga', ko: 'Manhwa', zh: 'Manhua', 'zh-hk': 'Manhua' }[m.origLang]].filter(Boolean).map(esc).join(' · ')}</p>
         </div></div></div>
       <div class="actions">
         <button class="btn" id="btn-follow" disabled>…</button>
@@ -551,7 +620,7 @@
     const box = $('#chapters');
     let list;
     try {
-      list = await getChapters(m.id);
+      list = await getChapters(m.source, m.id);
     } catch (e) {
       box.innerHTML = '';
       box.appendChild(errorBox(e, () => loadChapters(m)));
@@ -563,7 +632,7 @@
     const readBtn = $('#btn-read');
 
     // Bouton Lire / Continuer
-    const sortedAsc = (arr) => arr.slice().sort((a, b) => (a.n ?? 1e9) - (b.n ?? 1e9) || String(a.publishAt).localeCompare(b.publishAt));
+    const sortedAsc = (arr) => arr.slice().sort((a, b) => (a.n ?? 1e9) - (b.n ?? 1e9) || String(a.publishAt || '').localeCompare(String(b.publishAt || '')) || (a.index || 0) - (b.index || 0));
     const dd = sortedAsc(dedupe(list, langs));
     let target = null;
     let label = 'Lire';
@@ -585,7 +654,7 @@
     if (target) {
       readBtn.disabled = false;
       readBtn.textContent = label;
-      readBtn.onclick = () => { MR.native.enterFullscreen(); location.hash = `#/lire/${m.source}/${m.id}/${target.id}`; };
+      readBtn.onclick = () => { MR.native.enterFullscreen(); location.hash = MR.link.read(m.key, target.id); };
     } else readBtn.textContent = 'Aucun chapitre';
 
     const availLangs = [...new Set(list.map((c) => c.lang))];
@@ -604,14 +673,14 @@
           ${availLangs.length > 1 ? `<button class="chip ${!chapterUi.lang ? 'on' : ''}" data-lang="">Toutes</button>${availLangs.map((l) => `<button class="chip ${chapterUi.lang === l ? 'on' : ''}" data-lang="${l}">${flag(l)}</button>`).join('')}` : ''}
           ${!chapterUi.lang ? `<button class="chip ${chapterUi.dedupe ? 'on' : ''}" id="ch-dd">1 version par chapitre</button>` : ''}
         </div>
-        ${arr.length ? '' : `<div class="empty"><p>Aucun chapitre disponible dans tes langues (${langs.map(flag).join(' ')}).</p><p class="muted small">Ajoute d'autres langues dans Réglages.</p></div>`}
+        ${arr.length ? '' : m.source === 'mangadex' ? `<div class="empty"><p>Aucun chapitre disponible dans tes langues (${langs.map(flag).join(' ')}).</p><p class="muted small">Ajoute d'autres langues dans Réglages.</p></div>` : '<div class="empty"><p>Aucun chapitre trouvé.</p></div>'}
         <div class="list ch-list">${arr.slice(0, shown).map((c) => {
           const st = prog.chapters[c.id] || {};
-          const isNew = !st.read && !st.page && Date.now() - Date.parse(c.publishAt) < 3 * 86400000;
+          const isNew = !st.read && !st.page && c.publishAt && Date.now() - Date.parse(c.publishAt) < 3 * 86400000;
           return `<div class="ch ${st.read ? 'read' : ''}">
-            <a class="ch-link" href="#/lire/${m.source}/${m.id}/${c.id}" data-fs>
+            <a class="ch-link" href="${MR.link.read(m.key, c.id)}" data-fs>
               <div class="ch-title">${isNew ? '<b class="new">NEW</b> ' : ''}${esc(c.label)}</div>
-              <div class="ch-sub">${flag(c.lang)} ${c.group ? esc(c.group) + ' · ' : ''}${new Date(c.publishAt).toLocaleDateString('fr-FR')}${!st.read && st.page ? ` · page ${st.page + 1}/${st.total}` : ''}</div>
+              <div class="ch-sub">${flag(c.lang)} ${c.group ? esc(c.group) : ''}${c.publishAt ? (c.group ? ' · ' : '') + new Date(c.publishAt).toLocaleDateString('fr-FR') : ''}${!st.read && st.page ? ` · page ${st.page + 1}/${st.total}` : ''}</div>
             </a>
             <button class="icon-btn ch-mark" data-id="${c.id}" aria-label="Marquer comme lu">${ICON.check}</button></div>`;
         }).join('')}</div>
@@ -669,7 +738,7 @@
   function route() {
     const h = location.hash.replace(/^#/, '') || '/';
     const [path, query] = h.split('?');
-    const parts = path.split('/').filter(Boolean);
+    const parts = path.split('/').filter(Boolean).map((x) => { try { return decodeURIComponent(x); } catch (e) { return x; } });
     const params = new URLSearchParams(query || '');
     if (!parts.length) return { name: 'library' };
     switch (parts[0]) {

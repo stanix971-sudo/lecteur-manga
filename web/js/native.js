@@ -79,15 +79,22 @@
       if (!br) return;
       const s = MR.settings.get();
       const lib = await MR.library.all();
-      const series = Object.values(lib)
-        .filter((x) => x.source === 'mangadex')
-        .map((x) => ({ id: x.id, title: x.title, addedAt: x.addedAt }));
+      const series = [];
+      for (const x of Object.values(lib)) {
+        const e = { source: x.source, key: x.key, id: x.id, title: x.title, addedAt: x.addedAt };
+        if (x.source === 'animesama') {
+          // Titres des « œuvres » (une par version de scan) déduits des chapitres connus.
+          const known = (await MR.kv.get('known:' + x.key)) || [];
+          e.oeuvres = [...new Set(known.map((id) => id.slice(0, id.lastIndexOf('|'))))].filter(Boolean);
+        }
+        if (['mangadex', 'fmteam', 'animesama'].includes(x.source)) series.push(e);
+      }
       const lastCheck = (await MR.kv.get('lastCheck')) || Date.now();
       try {
         await br.dispatchEvent({
           label: RUNNER,
           event: 'syncState',
-          details: { series, langs: s.langs, enabled: !!s.notifications, lastCheck },
+          details: { series, langs: s.langs, enabled: !!s.notifications, lastCheck, sourceUrls: s.sourceUrls || {} },
         });
       } catch (e) { console.warn('syncBackground', e); }
     },
