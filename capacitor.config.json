@@ -1,0 +1,34 @@
+{
+  "appId": "com.lecteurmanga.app",
+  "appName": "Lecteur Manga",
+  "webDir": "www",
+  "server": {
+    "url": "https://stanix971-sudo.github.io/lecteur-manga/",
+    "androidScheme": "https",
+    "errorPath": "offline.html",
+    "allowNavigation": [
+      "stanix971-sudo.github.io"
+    ]
+  },
+  "android": {
+    "backgroundColor": "#111214"
+  },
+  "plugins": {
+    "CapacitorHttp": {
+      "enabled": false
+    },
+    "SplashScreen": {
+      "launchShowDuration": 800,
+      "backgroundColor": "#111214"
+    },
+    "BackgroundRunner": {
+      "label": "com.lecteurmanga.check",
+      "src": "runners/background.js",
+      "event": "checkUpdates",
+      "repeat": true,
+      "interval": 30,
+      "autoStart": true
+    }
+  },
+  "appendUserAgent": "LecteurMangaApp"
+}

@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+  <meta name="referrer" content="no-referrer">
+  <meta name="theme-color" content="#111214">
+  <meta name="color-scheme" content="dark">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <title>Lecteur Manga</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon-192.png">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="stylesheet" href="css/app.css?v=__BUILD__">
+</head>
+<body>
+  <div id="app">
+    <header id="topbar"></header>
+    <main id="view"></main>
+    <nav id="tabs">
+      <a href="#/" data-tab="library"><svg viewBox="0 0 24 24"><path d="M4 4h4v16H4zM10 4h4v16h-4zM16.5 4.5l3.8 1 -3.6 15.4 -3.8-1z"/></svg><span>Bibliothèque</span></a>
+      <a href="#/maj" data-tab="updates"><svg viewBox="0 0 24 24"><path d="M12 22a2.5 2.5 0 0 0 2.5-2.5h-5A2.5 2.5 0 0 0 12 22zm7-6V11a7 7 0 0 0-5.5-6.8V3.5a1.5 1.5 0 0 0-3 0v.7A7 7 0 0 0 5 11v5l-2 2v1h18v-1z"/></svg><span>Nouveautés</span><b class="dot" id="upd-dot" hidden></b></a>
+      <a href="#/explorer" data-tab="explore"><svg viewBox="0 0 24 24"><path d="M10 3a7 7 0 0 1 5.6 11.2l5.1 5.1-1.4 1.4-5.1-5.1A7 7 0 1 1 10 3zm0 2a5 5 0 1 0 0 10 5 5 0 0 0 0-10z"/></svg><span>Explorer</span></a>
+      <a href="#/historique" data-tab="history"><svg viewBox="0 0 24 24"><path d="M13 3a9 9 0 1 1-8.5 12h2.1A7 7 0 1 0 6 8.5L8.5 11H2V4.5l2.6 2.6A9 9 0 0 1 13 3zm-1 5h2v4.6l3.5 2-1 1.8L12 13.7z"/></svg><span>Historique</span></a>
+      <a href="#/reglages" data-tab="settings"><svg viewBox="0 0 24 24"><path d="M19.4 13a7.6 7.6 0 0 0 0-2l2.1-1.6-2-3.5-2.5 1a7.4 7.4 0 0 0-1.7-1L15 3h-4l-.4 2.7a7.4 7.4 0 0 0-1.7 1l-2.5-1-2 3.5L6.6 11a7.6 7.6 0 0 0 0 2l-2.1 1.6 2 3.5 2.5-1a7.4 7.4 0 0 0 1.7 1L11 21h4l.4-2.7a7.4 7.4 0 0 0 1.7-1l2.5 1 2-3.5zM13 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7z"/></svg><span>Réglages</span></a>
+    </nav>
+  </div>
+  <div id="reader" hidden></div>
+  <div id="toast" hidden></div>
+
+  <script src="js/core.js?v=__BUILD__"></script>
+  <script src="js/net.js?v=__BUILD__"></script>
+  <script src="js/source-mangadex.js?v=__BUILD__"></script>
+  <script src="js/native.js?v=__BUILD__"></script>
+  <script src="js/reader.js?v=__BUILD__"></script>
+  <script src="js/app.js?v=__BUILD__"></script>
+</body>
+</html>

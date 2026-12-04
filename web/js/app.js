@@ -1,0 +1,762 @@
+/* Interface principale : bibliothèque, nouveautés, explorer, historique, réglages, fiche série. */
+(function (g) {
+  'use strict';
+  const MR = g.MR;
+  const src = MR.sources.mangadex;
+  const $ = (s, el = document) => el.querySelector(s);
+  const $$ = (s, el = document) => Array.from(el.querySelectorAll(s));
+  const view = $('#view');
+  const topbar = $('#topbar');
+
+  // ---------- Utilitaires ----------
+  const esc = (s) =>
+    String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+  MR.esc = esc;
+
+  let toastTimer;
+  function toast(msg, ms = 2600) {
+    const t = $('#toast');
+    t.textContent = msg;
+    t.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => (t.hidden = true), ms);
+  }
+  MR.toast = toast;
+
+  function ago(ts) {
+    const d = (Date.now() - ts) / 1000;
+    if (d < 60) return "à l'instant";
+    if (d < 3600) return 'il y a ' + Math.floor(d / 60) + ' min';
+    if (d < 86400) return 'il y a ' + Math.floor(d / 3600) + ' h';
+    if (d < 86400 * 30) return 'il y a ' + Math.floor(d / 86400) + ' j';
+    return new Date(ts).toLocaleDateString('fr-FR');
+  }
+  const FLAGS = { fr: '🇫🇷', en: '🇬🇧', es: '🇪🇸', 'es-la': '🇲🇽', 'pt-br': '🇧🇷', it: '🇮🇹', de: '🇩🇪', ja: '🇯🇵', ko: '🇰🇷', zh: '🇨🇳' };
+  const LANG_NAMES = { fr: 'Français', en: 'Anglais', es: 'Espagnol', 'es-la': 'Espagnol (Am. latine)', 'pt-br': 'Portugais (Brésil)', it: 'Italien', de: 'Allemand' };
+  const STATUS = { ongoing: 'En cours', completed: 'Terminé', hiatus: 'En pause', cancelled: 'Abandonné' };
+  const flag = (l) => FLAGS[l] || l;
+
+  function errorBox(e, retry) {
+    let msg = 'Impossible de charger les données.';
+    if (e && e.cors) {
+      msg = "Dans un navigateur, MangaDex bloque l'accès direct. Utilise l'application Android (ou configure un proxy dans Réglages).";
+    } else if (e && e.status === 429) msg = 'Trop de requêtes, réessaie dans quelques secondes.';
+    else if (e && e.status === 404) msg = 'Introuvable.';
+    else if (!navigator.onLine) msg = 'Pas de connexion internet.';
+    const div = document.createElement('div');
+    div.className = 'empty';
+    div.innerHTML = `<p>${esc(msg)}</p>${retry ? '<button class="btn">Réessayer</button>' : ''}`;
+    if (retry) div.querySelector('button').onclick = retry;
+    return div;
+  }
+
+  // Couvertures chargées à l'affichage.
+  const coverObserver =
+    'IntersectionObserver' in g
+      ? new IntersectionObserver(
+          (entries) => {
+            for (const en of entries) {
+              if (!en.isIntersecting) continue;
+              coverObserver.unobserve(en.target);
+              loadCover(en.target);
+            }
+          },
+          { rootMargin: '300px' }
+        )
+      : null;
+  function loadCover(img) {
+    const u = img.dataset.src;
+    if (!u) return;
+    MR.net
+      .cover(u)
+      .then((url) => {
+        img.src = url;
+        img.classList.add('ok');
+      })
+      .catch(() => img.classList.add('err'));
+  }
+  function hydrate(root = view) {
+    $$('img[data-src]:not([src])', root).forEach((img) => (coverObserver ? coverObserver.observe(img) : loadCover(img)));
+  }
+  MR.hydrate = hydrate;
+
+  function setTop(title, actions = '', back = false) {
+    topbar.innerHTML = `
+      ${back ? '<button class="icon-btn" id="tb-back" aria-label="Retour"><svg viewBox="0 0 24 24"><path d="M15.4 5.4 14 4l-8 8 8 8 1.4-1.4L8.8 12z"/></svg></button>' : ''}
+      <h1>${esc(title)}</h1><div class="tb-actions">${actions}</div>`;
+    if (back) $('#tb-back').onclick = () => (history.length > 1 ? history.back() : (location.hash = '#/'));
+  }
+
+  const ICON = {
+    refresh: '<svg viewBox="0 0 24 24"><path d="M17.7 6.3A8 8 0 1 0 20 12h-2a6 6 0 1 1-1.8-4.2L13 11h7V4z"/></svg>',
+    sort: '<svg viewBox="0 0 24 24"><path d="M3 18h6v-2H3zM3 6v2h18V6zm0 7h12v-2H3z"/></svg>',
+    web: '<svg viewBox="0 0 24 24"><path d="M14 3v2h3.6l-9.8 9.8 1.4 1.4L19 6.4V10h2V3zm5 16H5V5h7V3H5a2 2 0 0 0-2 2v14c0 1.1.9 2 2 2h14a2 2 0 0 0 2-2v-7h-2z"/></svg>',
+    check: '<svg viewBox="0 0 24 24"><path d="M9 16.2 4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4z"/></svg>',
+    trash: '<svg viewBox="0 0 24 24"><path d="M6 19c0 1.1.9 2 2 2h8a2 2 0 0 0 2-2V7H6zM19 4h-3.5l-1-1h-5l-1 1H5v2h14z"/></svg>',
+  };
+
+  function card(m, extra = '') {
+    return `<a class="card" href="#/manga/${m.source}/${m.id}">
+      <div class="cover"><img data-src="${esc(m.cover)}" alt="" loading="lazy">${extra}</div>
+      <div class="card-title">${esc(m.title)}</div></a>`;
+  }
+
+  // Caches mémoire
+  const mangaCache = new Map();
+  const chapterCache = new Map();
+  MR.cacheManga = (m) => mangaCache.set(m.key, Object.assign({}, mangaCache.get(m.key) || {}, m));
+
+  async function getManga(id) {
+    const key = MR.key('mangadex', id);
+    if (mangaCache.has(key) && mangaCache.get(key).description !== undefined) return mangaCache.get(key);
+    const m = await src.manga(id);
+    mangaCache.set(key, m);
+    return m;
+  }
+  async function getChapters(id, force) {
+    const key = MR.key('mangadex', id);
+    const c = chapterCache.get(key);
+    if (c && !force && Date.now() - c.at < 10 * 60 * 1000) return c.list;
+    const list = await src.chapters(id);
+    chapterCache.set(key, { list, at: Date.now() });
+    return list;
+  }
+  MR.getManga = getManga;
+  MR.getChapters = getChapters;
+
+  // Garde un seul chapitre par numéro (langue préférée, puis le plus récent).
+  function dedupe(chapters, langs) {
+    const best = new Map();
+    const rest = [];
+    for (const c of chapters) {
+      if (c.n == null) { rest.push(c); continue; }
+      const k = c.n;
+      const cur = best.get(k);
+      const rank = (x) => { const i = langs.indexOf(x.lang); return i < 0 ? 99 : i; };
+      if (!cur || rank(c) < rank(cur) || (rank(c) === rank(cur) && c.publishAt > cur.publishAt)) best.set(k, c);
+    }
+    return [...best.values(), ...rest];
+  }
+  MR.dedupe = dedupe;
+
+  // ---------- Vérification des nouveaux chapitres ----------
+  let checking = null;
+  async function checkNewChapters({ manual = false } = {}) {
+    if (checking) return checking;
+    checking = (async () => {
+      const lib = Object.values(await MR.library.all()).filter((x) => x.source === 'mangadex');
+      // Chapitres trouvés en arrière-plan par l'app Android.
+      const bg = await MR.native.pullBackground();
+      let freshCount = 0;
+      if (bg.length) freshCount += await registerUpdates(bg, lib);
+      if (!lib.length) return freshCount;
+      const lastCheck = (await MR.kv.get('lastCheck')) || Math.min(...lib.map((x) => x.addedAt));
+      const now = Date.now();
+      const chs = await src.newChapters(lib.map((x) => x.id), lastCheck - 3600 * 1000);
+      const items = chs.map((c) => ({
+        mangaId: c.mangaId, chapterId: c.id, label: c.label, shortLabel: c.shortLabel, lang: c.lang, group: c.group, num: c.num, at: Date.parse(c.publishAt),
+      }));
+      freshCount += await registerUpdates(items, lib);
+      await MR.kv.set('lastCheck', now);
+      MR.native.syncBackground();
+      return freshCount;
+    })();
+    try {
+      const n = await checking;
+      if (manual) toast(n ? n + ' nouveau(x) chapitre(s) !' : 'Aucun nouveau chapitre.');
+      else if (n) toast(n + ' nouveau(x) chapitre(s) !');
+      refreshDot();
+      return n;
+    } catch (e) {
+      if (manual) toast(e.cors ? 'Accès MangaDex bloqué dans le navigateur.' : 'Vérification impossible.');
+      return 0;
+    } finally {
+      checking = null;
+    }
+  }
+  MR.checkNewChapters = checkNewChapters;
+
+  async function registerUpdates(items, lib) {
+    const byId = Object.fromEntries(lib.map((x) => [x.id, x]));
+    const valid = items
+      .filter((c) => byId[c.mangaId] && c.at > byId[c.mangaId].addedAt)
+      .map((c) => Object.assign({}, c, { key: byId[c.mangaId].key, title: byId[c.mangaId].title, cover: byId[c.mangaId].cover, seen: false }));
+    const fresh = await MR.updates.add(valid);
+    const perKey = {};
+    for (const f of fresh) (perKey[f.key] = perKey[f.key] || new Set()).add(f.num || f.chapterId);
+    for (const [key, set] of Object.entries(perKey)) {
+      const e = byId[key.split(':')[1]];
+      await MR.library.update(key, { newCount: (e.newCount || 0) + set.size, lastUpdate: Date.now() });
+    }
+    return fresh.length;
+  }
+
+  async function refreshDot() {
+    const lib = await MR.library.all();
+    const n = Object.values(lib).reduce((a, x) => a + (x.newCount || 0), 0);
+    const dot = $('#upd-dot');
+    dot.hidden = !n;
+    dot.textContent = n > 99 ? '99+' : n;
+  }
+
+  // ---------- Vues ----------
+  function browserBanner() {
+    if (MR.net.native || MR.settings.get().proxy) return '';
+    return `<div class="banner">
+      <strong>Installe l'application Android</strong>
+      <p>MangaDex bloque la lecture depuis un site web. L'application Android lit tout directement et se met à jour toute seule.</p>
+      <a class="btn primary" href="${MR.native.apkUrl}">Télécharger l'APK</a>
+    </div>`;
+  }
+
+  let libSort = localStorage.getItem('libSort') || 'recent';
+  async function viewLibrary() {
+    setTop('Bibliothèque', `<button class="icon-btn" id="btn-sort" aria-label="Trier">${ICON.sort}</button><button class="icon-btn" id="btn-check" aria-label="Vérifier">${ICON.refresh}</button>`);
+    const [lib, hist] = await Promise.all([MR.library.all(), MR.history.all()]);
+    let items = Object.values(lib);
+    const sorters = {
+      recent: (a, b) => (b.lastReadAt || b.addedAt) - (a.lastReadAt || a.addedAt),
+      updates: (a, b) => (b.newCount || 0) - (a.newCount || 0) || (b.lastUpdate || 0) - (a.lastUpdate || 0),
+      alpha: (a, b) => a.title.localeCompare(b.title, 'fr'),
+      added: (a, b) => b.addedAt - a.addedAt,
+    };
+    items.sort(sorters[libSort] || sorters.recent);
+    const cont = hist.slice(0, 12);
+    view.innerHTML = `${browserBanner()}
+      ${cont.length ? `<section><h2 class="sec">Reprendre la lecture</h2><div class="hscroll">
+        ${cont.map((h) => `<a class="resume" href="#/lire/${h.key.replace(':', '/')}/${h.chapterId}">
+          <div class="cover"><img data-src="${esc(h.cover)}" alt=""></div>
+          <div class="card-title">${esc(h.title)}</div><div class="card-sub">${esc(h.label || '')}</div></a>`).join('')}
+      </div></section>` : ''}
+      <section><h2 class="sec">Mes séries <span class="muted">${items.length}</span></h2>
+      ${items.length ? `<div class="grid">${items.map((m) => card(m, `${m.newCount ? `<b class="badge">${m.newCount}</b>` : ''}${m.lastRead ? `<span class="cover-sub">${esc(m.lastRead)}</span>` : ''}`)).join('')}</div>`
+        : `<div class="empty"><p>Ta bibliothèque est vide.</p><p class="muted">Va dans <b>Explorer</b>, ouvre une série et appuie sur <b>Suivre</b> pour être prévenu des nouveaux chapitres.</p><a class="btn primary" href="#/explorer">Explorer</a></div>`}
+      </section>`;
+    hydrate();
+    $('#btn-check').onclick = async (e) => {
+      e.currentTarget.classList.add('spin');
+      await checkNewChapters({ manual: true });
+      if (route().name === 'library') viewLibrary();
+    };
+    $('#btn-sort').onclick = () =>
+      sheet('Trier par', [
+        ['recent', 'Lu récemment'], ['updates', 'Nouveaux chapitres'], ['alpha', 'Titre (A→Z)'], ['added', "Date d'ajout"],
+      ].map(([k, l]) => ({ label: l, active: libSort === k, onClick: () => { libSort = k; localStorage.setItem('libSort', k); viewLibrary(); } })));
+  }
+
+  async function viewUpdates() {
+    setTop('Nouveautés', `<button class="icon-btn" id="btn-check" aria-label="Vérifier">${ICON.refresh}</button>`);
+    const ups = await MR.updates.all();
+    if (!ups.length) {
+      const lib = await MR.library.all();
+      view.innerHTML = `${browserBanner()}<div class="empty"><p>Aucun nouveau chapitre pour l'instant.</p><p class="muted">${Object.keys(lib).length ? "L'app vérifie automatiquement les séries que tu suis." : 'Suis des séries pour recevoir les nouveaux chapitres ici.'}</p></div>`;
+    } else {
+      const groups = {};
+      for (const u of ups) {
+        const d = new Date(u.at);
+        const today = new Date();
+        const yest = new Date(Date.now() - 86400000);
+        const k = d.toDateString() === today.toDateString() ? "Aujourd'hui" : d.toDateString() === yest.toDateString() ? 'Hier' : d.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' });
+        (groups[k] = groups[k] || []).push(u);
+      }
+      view.innerHTML = `<div class="row-actions"><button class="btn small" id="btn-clear">Vider la liste</button></div>` +
+        Object.entries(groups).map(([day, list]) => `<h2 class="sec">${esc(day)}</h2><div class="list">
+          ${list.map((u) => `<a class="item ${u.seen ? 'seen' : ''}" href="#/lire/${u.key.replace(':', '/')}/${u.chapterId}">
+            <img class="thumb" data-src="${esc(u.cover)}" alt="">
+            <div class="item-body"><div class="item-title">${esc(u.title)}</div>
+            <div class="item-sub">${flag(u.lang)} ${esc(u.label)}${u.group ? ' · ' + esc(u.group) : ''}</div></div>
+            <span class="muted small">${new Date(u.at).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}</span></a>`).join('')}
+          </div>`).join('');
+      $('#btn-clear').onclick = async () => { await MR.updates.clear(); viewUpdates(); };
+    }
+    hydrate();
+    $('#btn-check').onclick = async (e) => {
+      e.currentTarget.classList.add('spin');
+      await checkNewChapters({ manual: true });
+      if (route().name === 'updates') viewUpdates();
+    };
+  }
+
+  const exploreState = { q: '', type: '', kind: 'popular', items: [], total: 0, scroll: 0 };
+  async function viewExplore() {
+    setTop('Explorer');
+    const st = exploreState;
+    view.innerHTML = `${browserBanner()}
+      <div class="search"><input id="q" type="search" placeholder="Rechercher un manga, manhwa…" value="${esc(st.q)}" enterkeyhint="search" autocomplete="off"></div>
+      <div class="chips" id="types">${[['', 'Tous'], ['manga', 'Manga'], ['manhwa', 'Manhwa'], ['manhua', 'Manhua']].map(([k, l]) => `<button class="chip ${st.type === k ? 'on' : ''}" data-k="${k}">${l}</button>`).join('')}</div>
+      <div class="chips" id="kinds" ${st.q ? 'hidden' : ''}>${[['popular', 'Populaires'], ['latest', 'Mis à jour'], ['new', 'Nouveaux'], ['rating', 'Mieux notés']].map(([k, l]) => `<button class="chip ${st.kind === k ? 'on' : ''}" data-k="${k}">${l}</button>`).join('')}</div>
+      <div id="results"></div>`;
+    const results = $('#results');
+    let reqId = 0;
+
+    async function load(reset) {
+      const my = ++reqId;
+      if (reset) {
+        st.items = [];
+        st.total = 0;
+        results.innerHTML = '<div class="spinner"></div>';
+      }
+      try {
+        const opts = { offset: st.items.length, type: st.type };
+        const r = st.q ? await src.search(st.q, opts) : await src.list(st.kind, opts);
+        if (my !== reqId) return;
+        r.items.forEach(MR.cacheManga);
+        st.items = st.items.concat(r.items);
+        st.total = r.total;
+        render();
+      } catch (e) {
+        if (my !== reqId) return;
+        results.innerHTML = '';
+        results.appendChild(errorBox(e, () => load(true)));
+      }
+    }
+    function render() {
+      results.innerHTML = st.items.length
+        ? `<div class="grid">${st.items.map((m) => card(m)).join('')}</div>${st.items.length < Math.min(st.total, 9900) ? '<button class="btn block" id="more">Charger plus</button>' : ''}`
+        : '<div class="empty"><p>Aucun résultat.</p></div>';
+      hydrate(results);
+      const more = $('#more');
+      if (more) more.onclick = () => { more.disabled = true; more.textContent = 'Chargement…'; load(false); };
+    }
+
+    let deb;
+    $('#q').addEventListener('input', (e) => {
+      clearTimeout(deb);
+      deb = setTimeout(() => {
+        st.q = e.target.value.trim();
+        $('#kinds').hidden = !!st.q;
+        load(true);
+      }, 450);
+    });
+    $('#q').addEventListener('keydown', (e) => { if (e.key === 'Enter') e.target.blur(); });
+    $$('#types .chip').forEach((b) => (b.onclick = () => { st.type = b.dataset.k; $$('#types .chip').forEach((x) => x.classList.toggle('on', x === b)); load(true); }));
+    $$('#kinds .chip').forEach((b) => (b.onclick = () => { st.kind = b.dataset.k; $$('#kinds .chip').forEach((x) => x.classList.toggle('on', x === b)); load(true); }));
+
+    if (st.items.length) {
+      render();
+      requestAnimationFrame(() => (view.scrollTop = st.scroll));
+    } else load(true);
+  }
+
+  async function viewHistory() {
+    setTop('Historique');
+    const hist = await MR.history.all();
+    view.innerHTML = hist.length
+      ? `<div class="list">${hist.map((h) => `<div class="item">
+          <a class="item-link" href="#/lire/${h.key.replace(':', '/')}/${h.chapterId}">
+            <img class="thumb" data-src="${esc(h.cover)}" alt="">
+            <div class="item-body"><div class="item-title">${esc(h.title)}</div>
+            <div class="item-sub">${esc(h.label || '')}${h.page != null && h.total ? ` · page ${h.page + 1}/${h.total}` : ''}</div>
+            <div class="item-sub muted">${ago(h.at)}</div></div></a>
+          <button class="icon-btn" data-del="${esc(h.key)}" aria-label="Supprimer">${ICON.trash}</button></div>`).join('')}</div>`
+      : '<div class="empty"><p>Aucune lecture récente.</p></div>';
+    hydrate();
+    $$('[data-del]').forEach((b) => (b.onclick = async () => { await MR.history.remove(b.dataset.del); viewHistory(); }));
+  }
+
+  async function viewSettings() {
+    setTop('Réglages');
+    const s = await MR.settings.load();
+    const LANGS = ['fr', 'en', 'es', 'es-la', 'pt-br', 'it', 'de'];
+    const sel = (name, opts, cur) =>
+      `<select data-set="${name}">${opts.map(([v, l]) => `<option value="${v}" ${String(cur) === String(v) ? 'selected' : ''}>${l}</option>`).join('')}</select>`;
+    const tog = (name, label, sub = '') =>
+      `<label class="set-row"><span>${label}${sub ? `<small>${sub}</small>` : ''}</span><input type="checkbox" class="switch" data-set="${name}" ${s[name] ? 'checked' : ''}></label>`;
+    const info = await MR.native.appInfo();
+    view.innerHTML = `
+      <h2 class="sec">Langues des chapitres</h2>
+      <div class="card-box"><p class="muted small">Dans l'ordre de préférence : la première langue cochée est prioritaire.</p>
+        <div class="chips wrap" id="langs">${LANGS.map((l) => `<button class="chip ${s.langs.includes(l) ? 'on' : ''}" data-l="${l}">${flag(l)} ${LANG_NAMES[l]}${s.langs.includes(l) ? ` <b>${s.langs.indexOf(l) + 1}</b>` : ''}</button>`).join('')}</div></div>
+
+      <h2 class="sec">Lecteur (par défaut)</h2>
+      <div class="card-box">
+        <div class="set-row"><span>Mode de lecture<small>« Auto » : webtoon pour les manhwa/manhua, droite→gauche pour les mangas</small></span>${sel('defaultMode', [['auto', 'Auto'], ['webtoon', 'Webtoon (défilement)'], ['rtl', 'Page par page ←'], ['ltr', 'Page par page →'], ['vertical', 'Page par page ↓']], s.defaultMode)}</div>
+        <div class="set-row"><span>Ajustement des pages</span>${sel('fit', [['screen', "Tenir dans l'écran"], ['width', 'Largeur'], ['height', 'Hauteur']], s.fit)}</div>
+        <div class="set-row"><span>Fond</span>${sel('bg', [['black', 'Noir'], ['gray', 'Gris'], ['white', 'Blanc']], s.bg)}</div>
+        ${tog('tapZones', 'Zones de tapotement', 'Taper à gauche/droite pour changer de page')}
+        ${tog('autoNext', 'Chapitre suivant automatique', 'Enchaîne à la fin du chapitre')}
+        ${tog('keepAwake', "Garder l'écran allumé")}
+        ${tog('showPageNum', 'Afficher le numéro de page')}
+        ${tog('dataSaver', 'Économie de données', 'Images compressées, plus légères')}
+      </div>
+
+      <h2 class="sec">Contenu</h2>
+      <div class="card-box">
+        ${tog('rating_suggestive', 'Contenu suggestif')}
+        ${tog('rating_erotica', 'Contenu érotique (+18)')}
+      </div>
+
+      <h2 class="sec">Nouveaux chapitres</h2>
+      <div class="card-box">
+        ${tog('notifications', 'Notifications', MR.net.native ? "Vérifie en arrière-plan, même quand l'app est fermée" : "Vérifie à l'ouverture de l'app")}
+        <button class="btn block" id="btn-check-now">Vérifier maintenant</button>
+      </div>
+
+      <h2 class="sec">Application</h2>
+      <div class="card-box">
+        ${info ? `<div class="set-row"><span>Version installée</span><span class="muted">${esc(info.version)} (${esc(info.build)})</span></div>
+          <button class="btn block" id="btn-apk">Rechercher une mise à jour de l'app</button>`
+          : `<a class="btn block primary" href="${MR.native.apkUrl}">Télécharger l'application Android (APK)</a>
+          <label class="set-col"><span>Proxy (navigateur uniquement, avancé)<small>Ex. https://mon-proxy.exemple/?url={url}</small></span><input type="url" data-set="proxy" value="${esc(s.proxy)}" placeholder="Aucun"></label>`}
+        <button class="btn block" id="btn-backup">Sauvegarder / restaurer mes données</button>
+        <button class="btn block" id="btn-cache">Vider le cache des images</button>
+        <p class="muted small center">Contenus fournis par MangaDex. Le site se met à jour automatiquement depuis GitHub.</p>
+      </div>`;
+
+    $$('[data-set]').forEach((el) => {
+      const name = el.dataset.set;
+      if (name.startsWith('rating_')) {
+        el.checked = s.contentRating.includes(name.slice(7));
+        el.onchange = () => {
+          const set = new Set(MR.settings.get().contentRating);
+          el.checked ? set.add(name.slice(7)) : set.delete(name.slice(7));
+          set.add('safe');
+          MR.settings.set({ contentRating: [...set] });
+          exploreState.items = [];
+        };
+        return;
+      }
+      el.onchange = async () => {
+        const v = el.type === 'checkbox' ? el.checked : el.value;
+        await MR.settings.set({ [name]: v });
+        if (name === 'notifications' && v) MR.native.requestNotifications();
+        if (name === 'notifications') MR.native.syncBackground();
+      };
+    });
+    $$('#langs .chip').forEach((b) => (b.onclick = async () => {
+      let langs = MR.settings.get().langs.slice();
+      const l = b.dataset.l;
+      langs = langs.includes(l) ? langs.filter((x) => x !== l) : langs.concat(l);
+      if (!langs.length) return toast('Garde au moins une langue.');
+      await MR.settings.set({ langs });
+      chapterCache.clear();
+      exploreState.items = [];
+      MR.native.syncBackground();
+      viewSettings();
+    }));
+    $('#btn-check-now').onclick = () => checkNewChapters({ manual: true });
+    $('#btn-cache').onclick = async () => {
+      await caches.delete('covers-v1').catch(() => {});
+      toast('Cache vidé.');
+    };
+    $('#btn-backup').onclick = backupDialog;
+    const apk = $('#btn-apk');
+    if (apk) apk.onclick = async () => {
+      apk.disabled = true;
+      try {
+        const u = await MR.native.checkApkUpdate();
+        if (u && u.available) showApkUpdate(u);
+        else toast("L'application est à jour.");
+      } catch (e) { toast('Vérification impossible.'); }
+      apk.disabled = false;
+    };
+  }
+
+  async function backupDialog() {
+    const keys = await MR.kv.keys();
+    const data = {};
+    for (const k of keys) data[k] = await MR.kv.get(k);
+    const json = JSON.stringify({ app: 'lecteur-manga', v: 1, data });
+    modal(`<h3>Sauvegarde</h3>
+      <p class="muted small">Copie ce texte et garde-le (notes, mail…). Pour restaurer, colle une sauvegarde puis appuie sur Restaurer.</p>
+      <textarea id="bk" rows="8">${esc(json)}</textarea>
+      <div class="row-actions"><button class="btn" id="bk-copy">Copier</button><button class="btn primary" id="bk-restore">Restaurer</button></div>`);
+    $('#bk-copy').onclick = async () => {
+      try { await navigator.clipboard.writeText($('#bk').value); toast('Copié !'); } catch (e) { $('#bk').select(); document.execCommand('copy'); toast('Copié !'); }
+    };
+    $('#bk-restore').onclick = async () => {
+      try {
+        const obj = JSON.parse($('#bk').value);
+        if (!obj || obj.app !== 'lecteur-manga') throw new Error();
+        for (const [k, v] of Object.entries(obj.data)) await MR.kv.set(k, v);
+        toast('Données restaurées.');
+        setTimeout(() => location.reload(), 600);
+      } catch (e) { toast('Sauvegarde invalide.'); }
+    };
+  }
+
+  // ---------- Fiche série ----------
+  async function viewManga(srcId, id) {
+    const key = MR.key(srcId, id);
+    setTop('', `<button class="icon-btn" id="btn-web" aria-label="Ouvrir sur MangaDex">${ICON.web}</button>`, true);
+    const cached = mangaCache.get(key) || (await MR.library.get(key));
+    view.innerHTML = '<div class="spinner"></div>';
+    if (cached) renderHead(cached, null);
+    let m;
+    try {
+      m = await getManga(id);
+    } catch (e) {
+      view.innerHTML = '';
+      view.appendChild(errorBox(e, () => viewManga(srcId, id)));
+      return;
+    }
+    if (route().id !== id) return;
+    // Met à jour la bibliothèque et efface le badge « nouveau ».
+    if (await MR.library.has(key)) {
+      await MR.library.update(key, { title: m.title, cover: m.cover, origLang: m.origLang, newCount: 0 });
+      refreshDot();
+    }
+    renderHead(m, true);
+    $('#btn-web').onclick = () => MR.native.openExternal(m.url);
+    loadChapters(m);
+  }
+
+  function renderHead(m, full) {
+    view.innerHTML = `
+      <div class="hero"><div class="hero-bg"><img data-src="${esc(m.cover)}" alt=""></div>
+        <div class="hero-in"><div class="cover big"><img data-src="${esc(m.coverLarge || m.cover)}" alt=""></div>
+        <div class="hero-meta"><h2>${esc(m.title)}</h2>
+          ${m.authors && m.authors.length ? `<p class="muted">${esc(m.authors.join(', '))}</p>` : ''}
+          <p class="muted small">${[m.status && STATUS[m.status], m.year, { ja: 'Manga', ko: 'Manhwa', zh: 'Manhua', 'zh-hk': 'Manhua' }[m.origLang]].filter(Boolean).map(esc).join(' · ')}</p>
+        </div></div></div>
+      <div class="actions">
+        <button class="btn" id="btn-follow" disabled>…</button>
+        <button class="btn primary" id="btn-read" disabled>Lire</button>
+      </div>
+      ${m.tags && m.tags.length ? `<div class="chips wrap tags">${m.tags.slice(0, 12).map((t) => `<span class="chip sm">${esc(t)}</span>`).join('')}</div>` : ''}
+      ${m.description ? `<div class="desc clamp" id="desc">${esc(m.description).replace(/\n/g, '<br>')}</div>` : ''}
+      <div id="chapters">${full ? '<div class="spinner"></div>' : ''}</div>`;
+    hydrate();
+    const d = $('#desc');
+    if (d) d.onclick = () => d.classList.toggle('clamp');
+    if (full) setupFollow(m);
+  }
+
+  async function setupFollow(m) {
+    const btn = $('#btn-follow');
+    const paint = (on) => {
+      btn.disabled = false;
+      btn.classList.toggle('on', on);
+      btn.innerHTML = on ? `${ICON.check} Suivi` : '+ Suivre';
+    };
+    paint(await MR.library.has(m.key));
+    btn.onclick = async () => {
+      if (await MR.library.has(m.key)) {
+        await MR.library.remove(m.key);
+        paint(false);
+        toast('Retiré de la bibliothèque');
+      } else {
+        await MR.library.add({ key: m.key, source: m.source, id: m.id, title: m.title, cover: m.cover, origLang: m.origLang });
+        paint(true);
+        toast('Ajouté ! Tu seras prévenu des nouveaux chapitres.');
+        if (MR.settings.get().notifications) MR.native.requestNotifications();
+      }
+      MR.native.syncBackground();
+      refreshDot();
+    };
+  }
+
+  const chapterUi = { sortAsc: false, dedupe: true, lang: '' };
+  async function loadChapters(m) {
+    const box = $('#chapters');
+    let list;
+    try {
+      list = await getChapters(m.id);
+    } catch (e) {
+      box.innerHTML = '';
+      box.appendChild(errorBox(e, () => loadChapters(m)));
+      return;
+    }
+    if (route().id !== m.id) return;
+    const prog = await MR.progress.get(m.key);
+    const langs = MR.settings.get().langs;
+    const readBtn = $('#btn-read');
+
+    // Bouton Lire / Continuer
+    const sortedAsc = (arr) => arr.slice().sort((a, b) => (a.n ?? 1e9) - (b.n ?? 1e9) || String(a.publishAt).localeCompare(b.publishAt));
+    const dd = sortedAsc(dedupe(list, langs));
+    let target = null;
+    let label = 'Lire';
+    if (prog.last && list.find((c) => c.id === prog.last.chapterId)) {
+      const lastCh = list.find((c) => c.id === prog.last.chapterId);
+      const st = prog.chapters[lastCh.id] || {};
+      if (st.read) {
+        const next = MR.reader.neighbor(list, lastCh, 1, langs);
+        target = next || lastCh;
+        label = next ? 'Continuer · ' + next.shortLabel : 'Relire · ' + lastCh.shortLabel;
+      } else {
+        target = lastCh;
+        label = 'Continuer · ' + lastCh.shortLabel;
+      }
+    } else if (dd.length) {
+      target = dd[0];
+      label = 'Commencer · ' + target.shortLabel;
+    }
+    if (target) {
+      readBtn.disabled = false;
+      readBtn.textContent = label;
+      readBtn.onclick = () => { MR.native.enterFullscreen(); location.hash = `#/lire/${m.source}/${m.id}/${target.id}`; };
+    } else readBtn.textContent = 'Aucun chapitre';
+
+    const availLangs = [...new Set(list.map((c) => c.lang))];
+    let shown = 120;
+
+    function render() {
+      let arr = chapterUi.lang ? list.filter((c) => c.lang === chapterUi.lang) : list;
+      if (chapterUi.dedupe && !chapterUi.lang) arr = dedupe(arr, langs);
+      arr = sortedAsc(arr);
+      if (!chapterUi.sortAsc) arr.reverse();
+      const readCount = arr.filter((c) => (prog.chapters[c.id] || {}).read).length;
+      box.innerHTML = `
+        <div class="ch-head"><h2 class="sec">${arr.length} chapitre${arr.length > 1 ? 's' : ''} <span class="muted small">${readCount} lu${readCount > 1 ? 's' : ''}</span></h2>
+          <button class="icon-btn" id="ch-sort" aria-label="Inverser l'ordre">${chapterUi.sortAsc ? '↑' : '↓'}</button></div>
+        <div class="chips wrap">
+          ${availLangs.length > 1 ? `<button class="chip ${!chapterUi.lang ? 'on' : ''}" data-lang="">Toutes</button>${availLangs.map((l) => `<button class="chip ${chapterUi.lang === l ? 'on' : ''}" data-lang="${l}">${flag(l)}</button>`).join('')}` : ''}
+          ${!chapterUi.lang ? `<button class="chip ${chapterUi.dedupe ? 'on' : ''}" id="ch-dd">1 version par chapitre</button>` : ''}
+        </div>
+        ${arr.length ? '' : `<div class="empty"><p>Aucun chapitre disponible dans tes langues (${langs.map(flag).join(' ')}).</p><p class="muted small">Ajoute d'autres langues dans Réglages.</p></div>`}
+        <div class="list ch-list">${arr.slice(0, shown).map((c) => {
+          const st = prog.chapters[c.id] || {};
+          const isNew = !st.read && !st.page && Date.now() - Date.parse(c.publishAt) < 3 * 86400000;
+          return `<div class="ch ${st.read ? 'read' : ''}">
+            <a class="ch-link" href="#/lire/${m.source}/${m.id}/${c.id}" data-fs>
+              <div class="ch-title">${isNew ? '<b class="new">NEW</b> ' : ''}${esc(c.label)}</div>
+              <div class="ch-sub">${flag(c.lang)} ${c.group ? esc(c.group) + ' · ' : ''}${new Date(c.publishAt).toLocaleDateString('fr-FR')}${!st.read && st.page ? ` · page ${st.page + 1}/${st.total}` : ''}</div>
+            </a>
+            <button class="icon-btn ch-mark" data-id="${c.id}" aria-label="Marquer comme lu">${ICON.check}</button></div>`;
+        }).join('')}</div>
+        ${arr.length > shown ? '<button class="btn block" id="ch-more">Afficher plus</button>' : ''}`;
+      $('#ch-sort').onclick = () => { chapterUi.sortAsc = !chapterUi.sortAsc; render(); };
+      const ddb = $('#ch-dd');
+      if (ddb) ddb.onclick = () => { chapterUi.dedupe = !chapterUi.dedupe; render(); };
+      $$('[data-lang]', box).forEach((b) => (b.onclick = () => { chapterUi.lang = b.dataset.lang; render(); }));
+      const more = $('#ch-more');
+      if (more) more.onclick = () => { shown += 300; render(); };
+      $$('.ch-mark', box).forEach((b) => (b.onclick = () => {
+        const c = list.find((x) => x.id === b.dataset.id);
+        const isRead = (prog.chapters[c.id] || {}).read;
+        sheet(c.label, [
+          { label: isRead ? 'Marquer comme non lu' : 'Marquer comme lu', onClick: async () => { Object.assign(prog, await MR.progress.setRead(m.key, [c.id], !isRead)); render(); } },
+          { label: 'Marquer ce chapitre et les précédents comme lus', onClick: async () => {
+            const ids = list.filter((x) => c.n != null && x.n != null && x.n <= c.n).map((x) => x.id);
+            Object.assign(prog, await MR.progress.setRead(m.key, ids, true));
+            render();
+          } },
+        ]);
+      }));
+    }
+    render();
+  }
+
+  // ---------- Feuilles / modales ----------
+  function sheet(title, options) {
+    const el = document.createElement('div');
+    el.className = 'sheet-wrap';
+    el.innerHTML = `<div class="sheet"><div class="sheet-title">${esc(title)}</div>${options.map((o, i) => `<button class="sheet-opt ${o.active ? 'on' : ''}" data-i="${i}">${esc(o.label)}</button>`).join('')}</div>`;
+    const close = () => el.remove();
+    el.onclick = (e) => { if (e.target === el) close(); };
+    $$('.sheet-opt', el).forEach((b) => (b.onclick = () => { close(); options[b.dataset.i].onClick(); }));
+    document.body.appendChild(el);
+    MR.closeTop = close;
+  }
+  function modal(html) {
+    const el = document.createElement('div');
+    el.className = 'sheet-wrap';
+    el.innerHTML = `<div class="sheet modal">${html}<button class="btn block" data-close>Fermer</button></div>`;
+    el.onclick = (e) => { if (e.target === el || e.target.hasAttribute('data-close')) el.remove(); };
+    document.body.appendChild(el);
+  }
+  MR.sheet = sheet;
+
+  function showApkUpdate(u) {
+    modal(`<h3>Nouvelle version de l'app : ${esc(u.latest)}</h3>
+      <p class="muted small">Le contenu de l'app se met à jour tout seul. Cette version apporte des changements à l'application elle-même : télécharge l'APK puis ouvre-le pour l'installer par-dessus (tes données sont conservées).</p>
+      <button class="btn primary block" id="apk-dl">Télécharger la mise à jour</button>`);
+    $('#apk-dl').onclick = () => MR.native.openExternal(u.url);
+  }
+
+  // ---------- Routeur ----------
+  function route() {
+    const h = location.hash.replace(/^#/, '') || '/';
+    const [path, query] = h.split('?');
+    const parts = path.split('/').filter(Boolean);
+    const params = new URLSearchParams(query || '');
+    if (!parts.length) return { name: 'library' };
+    switch (parts[0]) {
+      case 'maj': return { name: 'updates' };
+      case 'explorer': return { name: 'explore' };
+      case 'historique': return { name: 'history' };
+      case 'reglages': return { name: 'settings' };
+      case 'manga': return { name: 'manga', src: parts[1], id: parts[2] };
+      case 'lire': return { name: 'reader', src: parts[1], id: parts[2], chapterId: parts[3], page: params.get('p') };
+      default: return { name: 'library' };
+    }
+  }
+  MR.route = route;
+
+  const scrollMemory = {};
+  let lastKey = '';
+  async function render() {
+    const r = route();
+    if (lastKey) scrollMemory[lastKey] = view.scrollTop;
+    if (lastKey === '#/explorer') exploreState.scroll = view.scrollTop;
+    document.querySelectorAll('.sheet-wrap').forEach((x) => x.remove());
+
+    if (r.name === 'reader') {
+      MR.reader.open(r);
+      return;
+    }
+    if (MR.reader.isOpen()) MR.reader.close();
+    const key = location.hash || '#/';
+    lastKey = key;
+    $$('#tabs a').forEach((a) => a.classList.toggle('on', a.dataset.tab === r.name));
+    document.body.dataset.view = r.name;
+    view.scrollTop = 0;
+    const fn = { library: viewLibrary, updates: viewUpdates, explore: viewExplore, history: viewHistory, settings: viewSettings }[r.name];
+    if (fn) await fn();
+    else if (r.name === 'manga') await viewManga(r.src, r.id);
+    if (scrollMemory[key] && r.name !== 'explore') view.scrollTop = scrollMemory[key];
+  }
+  MR.rerender = render;
+
+  // Plein écran au toucher d'un chapitre (le navigateur exige un geste).
+  document.addEventListener('click', (e) => {
+    if (e.target.closest('[data-fs]')) MR.native.enterFullscreen();
+  });
+
+  // Bouton retour Android
+  MR.native.onBack(() => {
+    const sh = document.querySelector('.sheet-wrap');
+    if (sh) return sh.remove();
+    if (MR.reader.isOpen() && MR.reader.handleBack()) return;
+    const r = route();
+    if (r.name === 'library') return MR.native.exitApp();
+    if (history.length > 1) history.back();
+    else location.hash = '#/';
+  });
+
+  // ---------- Démarrage ----------
+  async function start() {
+    await MR.settings.load();
+    window.addEventListener('hashchange', render);
+    await render();
+    refreshDot();
+    MR.onLibraryChange = () => refreshDot();
+
+    // Service worker uniquement dans le navigateur (l'app Android charge toujours la dernière version).
+    const inApp = /LecteurMangaApp/.test(navigator.userAgent) || MR.net.native;
+    if ('serviceWorker' in navigator && location.protocol === 'https:') {
+      if (inApp) navigator.serviceWorker.getRegistrations().then((rs) => rs.forEach((r) => r.unregister())).catch(() => {});
+      else navigator.serviceWorker.register('sw.js').catch(() => {});
+    }
+
+    const canFetch = MR.net.native || MR.settings.get().proxy;
+    if (canFetch) {
+      setTimeout(() => checkNewChapters(), 1500);
+      setInterval(() => { if (!document.hidden) checkNewChapters(); }, 30 * 60 * 1000);
+      MR.native.onResume(() => {
+        MR.kv.get('lastCheck').then((t) => { if (!t || Date.now() - t > 10 * 60 * 1000) checkNewChapters(); });
+      });
+      MR.native.syncBackground();
+    }
+    // Mise à jour de l'APK (une fois par jour)
+    if (MR.net.native) {
+      const lastApk = (await MR.kv.get('lastApkCheck')) || 0;
+      if (Date.now() - lastApk > 20 * 3600 * 1000) {
+        MR.kv.set('lastApkCheck', Date.now());
+        MR.native.checkApkUpdate().then((u) => { if (u && u.available) showApkUpdate(u); }).catch(() => {});
+      }
+    }
+  }
+  start();
+})(self);

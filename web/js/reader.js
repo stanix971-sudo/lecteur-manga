@@ -1,0 +1,737 @@
+/* Lecteur plein écran : webtoon (défilement vertical), page par page (← → ↓), zoom, progression. */
+(function (g) {
+  'use strict';
+  const MR = g.MR;
+  const $ = (s, el = document) => el.querySelector(s);
+  const $$ = (s, el = document) => Array.from(el.querySelectorAll(s));
+  const root = document.getElementById('reader');
+  const esc = (s) => MR.esc(s);
+
+  let S = null; // état du chapitre ouvert
+  let openToken = 0;
+
+  const MODES = [
+    ['webtoon', 'Webtoon', 'Défilement vertical continu'],
+    ['rtl', 'Manga ←', 'Page par page, droite → gauche'],
+    ['ltr', 'BD →', 'Page par page, gauche → droite'],
+    ['vertical', 'Vertical ↓', 'Page par page, de haut en bas'],
+  ];
+
+  // ---------- Chapitre voisin ----------
+  function neighbor(list, cur, dir, langs) {
+    if (!cur || cur.n == null) return null;
+    const cands = list.filter((c) => c.n != null && (dir > 0 ? c.n > cur.n : c.n < cur.n));
+    if (!cands.length) return null;
+    const target = dir > 0 ? Math.min(...cands.map((c) => c.n)) : Math.max(...cands.map((c) => c.n));
+    const rank = (c) => {
+      const li = langs.indexOf(c.lang);
+      return (c.groupId && c.groupId === cur.groupId ? 0 : 100) + (c.lang === cur.lang ? 0 : 10) + (li < 0 ? 9 : li);
+    };
+    return cands.filter((c) => c.n === target).sort((a, b) => rank(a) - rank(b))[0];
+  }
+
+  async function seriesPrefs(key) {
+    return (await MR.kv.get('prefs:' + key)) || {};
+  }
+
+  function autoMode(manga) {
+    const s = MR.settings.get();
+    if (s.defaultMode !== 'auto') return s.defaultMode;
+    return ['ko', 'zh', 'zh-hk'].includes(manga && manga.origLang) ? 'webtoon' : 'rtl';
+  }
+
+  // ---------- Ouverture ----------
+  async function open(r) {
+    const token = ++openToken;
+    const srcId = r.src || 'mangadex';
+    const source = MR.sources[srcId];
+    const key = MR.key(srcId, r.id);
+
+    if (S && S.chapter && S.chapter.id === r.chapterId && S.key === key) return; // déjà ouvert
+    teardown();
+    root.hidden = false;
+    document.body.classList.add('reading');
+    MR.native.enterFullscreen();
+    root.innerHTML = '<div class="rd"><div class="rd-loading"><div class="spinner"></div><p>Chargement du chapitre…</p></div></div>';
+
+    let manga, chapters, pages;
+    try {
+      [manga, chapters] = await Promise.all([MR.getManga(r.id), MR.getChapters(r.id).catch(() => [])]);
+      if (token !== openToken) return;
+      let chapter = chapters.find((c) => c.id === r.chapterId) || { id: r.chapterId, label: '', shortLabel: '', n: null };
+      const s = MR.settings.get();
+      pages = await source.pages(r.chapterId, s.dataSaver);
+      if (token !== openToken) return;
+      const prefs = await seriesPrefs(key);
+      const prog = await MR.progress.get(key);
+      const cp = prog.chapters[chapter.id] || {};
+      let start = 0;
+      if (r.page === 'last') start = pages.urls.length - 1;
+      else if (r.page != null && !isNaN(+r.page)) start = Math.min(+r.page, pages.urls.length - 1);
+      else if (cp.page && !cp.read) start = Math.min(cp.page, pages.urls.length - 1);
+
+      S = {
+        key, source, srcId, manga, chapters, chapter, pages,
+        imgs: new Array(pages.urls.length), objectUrls: [],
+        page: start, mode: prefs.mode || autoMode(manga),
+        zoom: 1, ui: true, token, cleanup: [],
+      };
+      S.next = neighbor(chapters, chapter, 1, s.langs);
+      S.prev = neighbor(chapters, chapter, -1, s.langs);
+      build();
+      MR.native.keepAwake(s.keepAwake);
+      // Historique & bibliothèque
+      MR.history.push({ key, title: manga.title, cover: manga.cover, chapterId: chapter.id, label: chapter.label, page: start, total: pages.urls.length });
+      if (await MR.library.has(key)) MR.library.update(key, { lastRead: chapter.shortLabel, lastReadAt: Date.now() });
+      saveProgress(true);
+    } catch (e) {
+      if (token !== openToken) return;
+      console.error(e);
+      root.innerHTML = `<div class="rd"><div class="rd-loading">
+        <p>${e && e.cors ? "MangaDex bloque la lecture dans un navigateur. Utilise l'application Android." : 'Impossible de charger ce chapitre.'}</p>
+        <button class="btn" id="rd-retry">Réessayer</button>
+        <button class="btn" id="rd-ext">Ouvrir sur MangaDex</button>
+        <button class="btn" id="rd-quit">Retour</button></div></div>`;
+      $('#rd-retry').onclick = () => { S = null; open(r); };
+      $('#rd-ext').onclick = () => MR.native.openExternal(MR.sources[srcId].chapterUrl(r.chapterId));
+      $('#rd-quit').onclick = quit;
+    }
+  }
+
+  function quit() {
+    if (history.length > 1) history.back();
+    else location.hash = '#/';
+  }
+
+  function teardown() {
+    if (!S) return;
+    S.cleanup.forEach((f) => { try { f(); } catch (e) { /* */ } });
+    S.objectUrls.forEach((u) => URL.revokeObjectURL(u));
+    clearTimeout(S.autoTimer);
+    clearTimeout(S.saveTimer);
+    S = null;
+  }
+
+  function close() {
+    openToken++;
+    if (S) saveProgress(true);
+    teardown();
+    root.hidden = true;
+    root.innerHTML = '';
+    document.body.classList.remove('reading');
+    MR.native.exitFullscreen();
+    MR.native.keepAwake(false);
+  }
+
+  // ---------- Images ----------
+  function loadPage(i, priority) {
+    if (!S || i < 0 || i >= S.pages.urls.length) return Promise.resolve(null);
+    if (S.imgs[i]) return S.imgs[i];
+    const st = S;
+    const attempt = async (retry) => {
+      if (Date.now() > st.pages.expires) await refreshPages(st);
+      const url = st.pages.urls[i];
+      try {
+        const u = await MR.net.image(url, { priority, onReport: (info) => st.source.report && st.source.report(url, true, info) });
+        if (u.startsWith('blob:')) st.objectUrls.push(u);
+        return u;
+      } catch (e) {
+        st.source.report && st.source.report(url, false, { ms: 0 });
+        if (retry) {
+          await refreshPages(st, true);
+          return attempt(false);
+        }
+        throw e;
+      }
+    };
+    const p = attempt(true);
+    st.imgs[i] = p;
+    p.catch(() => { if (st.imgs[i] === p) st.imgs[i] = null; });
+    return p;
+  }
+
+  let refreshing = null;
+  async function refreshPages(st, force) {
+    if (!force && Date.now() < st.pages.expires) return;
+    if (!refreshing) {
+      refreshing = st.source.pages(st.chapter.id, MR.settings.get().dataSaver).then((p) => {
+        if (p.urls.length === st.pages.urls.length) st.pages = p;
+      }).finally(() => (refreshing = null));
+    }
+    return refreshing;
+  }
+
+  function setImg(img, i, priority) {
+    img.dataset.i = i;
+    img.classList.remove('err');
+    return loadPage(i, priority).then((u) => {
+      if (u && img.dataset.i == i) img.src = u;
+    }).catch(() => {
+      if (img.dataset.i == i) {
+        img.classList.add('err');
+        img.removeAttribute('src');
+      }
+    });
+  }
+
+  // ---------- Construction de l'interface ----------
+  function build() {
+    const s = MR.settings.get();
+    const n = S.pages.urls.length;
+    root.innerHTML = `
+      <div class="rd bg-${s.bg}" data-mode="${S.mode}">
+        <div class="rd-stage"></div>
+        <div class="rd-dim" style="opacity:${(100 - s.brightness) / 100 * 0.85}"></div>
+        <div class="rd-pnum" ${s.showPageNum ? '' : 'hidden'}></div>
+        <div class="rd-top">
+          <button class="icon-btn" id="rd-back" aria-label="Retour"><svg viewBox="0 0 24 24"><path d="M15.4 5.4 14 4l-8 8 8 8 1.4-1.4L8.8 12z"/></svg></button>
+          <div class="rd-titles"><div class="rd-t1">${esc(S.manga.title)}</div><div class="rd-t2">${esc(S.chapter.label || '')}</div></div>
+          <button class="icon-btn" id="rd-set" aria-label="Réglages de lecture"><svg viewBox="0 0 24 24"><path d="M3 17v2h6v-2zM3 5v2h10V5zm10 16v-2h8v-2h-8v-2h-2v6zM7 9v2H3v2h4v2h2V9zm14 4v-2H11v2zm-6-4h2V7h4V5h-4V3h-2z"/></svg></button>
+        </div>
+        <div class="rd-bottom">
+          <div class="rd-slider-row">
+            <button class="icon-btn" id="rd-prev" ${S.prev ? '' : 'disabled'} aria-label="Chapitre précédent"><svg viewBox="0 0 24 24"><path d="M6 6h2v12H6zm3.5 6 8.5 6V6z"/></svg></button>
+            <span class="rd-count" id="rd-cur">1</span>
+            <input type="range" id="rd-range" min="1" max="${n}" value="${S.page + 1}" ${S.mode === 'rtl' ? 'dir="rtl"' : ''}>
+            <span class="rd-count">${n}</span>
+            <button class="icon-btn" id="rd-next" ${S.next ? '' : 'disabled'} aria-label="Chapitre suivant"><svg viewBox="0 0 24 24"><path d="M6 18l8.5-6L6 6zM16 6v12h2V6z"/></svg></button>
+          </div>
+          <div class="rd-modes">${MODES.map(([k, l]) => `<button class="chip ${S.mode === k ? 'on' : ''}" data-mode="${k}">${l}</button>`).join('')}</div>
+        </div>
+      </div>`;
+    S.el = $('.rd', root);
+    S.stage = $('.rd-stage', root);
+    $('#rd-back').onclick = quit;
+    $('#rd-set').onclick = openSettings;
+    $('#rd-prev').onclick = () => goChapter(-1);
+    $('#rd-next').onclick = () => goChapter(1);
+    const range = $('#rd-range');
+    range.oninput = () => { $('#rd-cur').textContent = range.value; };
+    range.onchange = () => goTo(+range.value - 1, true);
+    $$('.rd-modes .chip', root).forEach((b) => (b.onclick = () => setMode(b.dataset.mode)));
+
+    const onKey = (e) => {
+      if (e.key === 'ArrowRight') step(S.mode === 'rtl' ? -1 : 1);
+      else if (e.key === 'ArrowLeft') step(S.mode === 'rtl' ? 1 : -1);
+      else if (e.key === 'ArrowDown' || e.key === ' ') { if (S.mode !== 'webtoon') { e.preventDefault(); step(1); } }
+      else if (e.key === 'ArrowUp') { if (S.mode !== 'webtoon') step(-1); }
+      else if (e.key === 'Escape') quit();
+    };
+    document.addEventListener('keydown', onKey);
+    S.cleanup.push(() => document.removeEventListener('keydown', onKey));
+
+    if (S.mode === 'webtoon') buildWebtoon();
+    else buildPaged();
+    setUi(true);
+    clearTimeout(S.uiTimer);
+    S.uiTimer = setTimeout(() => S && setUi(false), 2500);
+    S.cleanup.push(() => clearTimeout(S && S.uiTimer));
+    updateIndicators();
+  }
+
+  function setUi(on) {
+    if (!S) return;
+    S.ui = on;
+    S.el.classList.toggle('ui-on', on);
+  }
+  function toggleUi() { setUi(!S.ui); }
+
+  function updateIndicators() {
+    if (!S) return;
+    const n = S.pages.urls.length;
+    const p = Math.min(S.page, n - 1);
+    const pn = $('.rd-pnum', root);
+    if (pn) pn.textContent = S.page >= n ? 'Fin' : `${p + 1} / ${n}`;
+    const r = $('#rd-range');
+    if (r && document.activeElement !== r) r.value = p + 1;
+    const c = $('#rd-cur');
+    if (c) c.textContent = p + 1;
+  }
+
+  function saveProgress(now) {
+    if (!S) return;
+    const st = S;
+    clearTimeout(st.saveTimer);
+    const run = () => {
+      const n = st.pages.urls.length;
+      const page = Math.min(st.page, n - 1);
+      MR.progress.savePage(st.key, st.chapter, page, n);
+      MR.history.push({ key: st.key, title: st.manga.title, cover: st.manga.cover, chapterId: st.chapter.id, label: st.chapter.label, page, total: n });
+    };
+    if (now) run();
+    else st.saveTimer = setTimeout(run, 700);
+  }
+
+  function setPage(i) {
+    if (!S || i === S.page) return;
+    S.page = i;
+    updateIndicators();
+    saveProgress();
+  }
+
+  async function setMode(mode) {
+    if (!S || S.mode === mode) return;
+    const page = Math.min(S.page, S.pages.urls.length - 1);
+    S.cleanup.forEach((f) => { try { f(); } catch (e) { /* */ } });
+    S.cleanup = [];
+    S.mode = mode;
+    S.page = page;
+    S.zoom = 1;
+    const prefs = await seriesPrefs(S.key);
+    prefs.mode = mode;
+    await MR.kv.set('prefs:' + S.key, prefs);
+    build();
+    MR.toast(MODES.find((m) => m[0] === mode)[2]);
+  }
+
+  function goChapter(dir) {
+    if (!S) return;
+    const c = dir > 0 ? S.next : S.prev;
+    if (!c) {
+      MR.toast(dir > 0 ? 'Pas de chapitre suivant disponible.' : 'Pas de chapitre précédent.');
+      return;
+    }
+    location.replace(`#/lire/${S.srcId}/${S.manga.id}/${c.id}${dir < 0 ? '?p=last' : ''}`);
+  }
+
+  function step(d) {
+    if (!S) return;
+    if (S.mode === 'webtoon') {
+      S.stage.scrollBy({ top: d * S.stage.clientHeight * 0.8, behavior: 'smooth' });
+      return;
+    }
+    goTo(S.page + d);
+  }
+
+  function goTo(i, fromSlider) {
+    if (!S) return;
+    const n = S.pages.urls.length;
+    if (S.mode === 'webtoon') {
+      const el = $$('.wt-page', S.stage)[Math.max(0, Math.min(i, n - 1))];
+      if (el) S.stage.scrollTop = el.offsetTop;
+      return;
+    }
+    if (i < 0) return goChapter(-1);
+    if (i > n) return S.next ? goChapter(1) : MR.toast('Dernier chapitre disponible.');
+    showPaged(i);
+    if (!fromSlider) setUi(false);
+  }
+
+  function endCard() {
+    const nx = S.next;
+    return `<div class="rd-end">
+      <p class="muted">Fin de</p><h3>${esc(S.chapter.label || 'ce chapitre')}</h3>
+      ${nx ? `<p class="muted">Suivant : ${esc(nx.label)}</p><button class="btn primary" data-go-next>Chapitre suivant</button>
+        ${MR.settings.get().autoNext && S.mode === 'webtoon' ? '<p class="muted small rd-auto"></p>' : ''}`
+        : '<p class="muted">Tu es à jour ! Tu seras prévenu du prochain chapitre si tu suis la série.</p>'}
+      <button class="btn" data-quit>Retour à la série</button></div>`;
+  }
+  function wireEnd(el) {
+    const b = $('[data-go-next]', el);
+    if (b) b.onclick = (e) => { e.stopPropagation(); goChapter(1); };
+    const q = $('[data-quit]', el);
+    if (q) q.onclick = (e) => { e.stopPropagation(); location.replace(`#/manga/${S.srcId}/${S.manga.id}`); };
+  }
+
+  // ---------- Gestes communs (tap, double-tap, pincement) ----------
+  // container : élément qui défile ; content : élément redimensionné par le zoom.
+  function gestures(container, opts) {
+    let pinch = null;
+    let tap = null;
+    let lastTap = 0;
+    let singleTimer = null;
+    let swipe = null;
+
+    const dist = (t) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+
+    function onStart(e) {
+      if (e.touches.length === 2) {
+        clearTimeout(singleTimer);
+        tap = null;
+        swipe = null;
+        const r = container.getBoundingClientRect();
+        const fx = (e.touches[0].clientX + e.touches[1].clientX) / 2 - r.left;
+        const fy = (e.touches[0].clientY + e.touches[1].clientY) / 2 - r.top;
+        pinch = { d: dist(e.touches), z: S.zoom, fx, fy, sx: container.scrollLeft, sy: container.scrollTop };
+      } else if (e.touches.length === 1) {
+        const t = e.touches[0];
+        tap = { x: t.clientX, y: t.clientY, t: Date.now(), moved: false };
+        swipe = { x: t.clientX, y: t.clientY, t: Date.now(), sl: container.scrollLeft, st: container.scrollTop };
+      }
+    }
+    function onMove(e) {
+      if (pinch && e.touches.length === 2) {
+        e.preventDefault();
+        const z = Math.max(1, Math.min(4, pinch.z * dist(e.touches) / pinch.d));
+        applyZoom(z, pinch.fx, pinch.fy, pinch);
+      } else if (tap && e.touches.length === 1) {
+        const t = e.touches[0];
+        if (Math.abs(t.clientX - tap.x) > 10 || Math.abs(t.clientY - tap.y) > 10) tap.moved = true;
+      }
+    }
+    function onEnd(e) {
+      if (pinch) {
+        if (e.touches.length < 2) pinch = null;
+        return;
+      }
+      const ct = e.changedTouches[0];
+      if (swipe && opts.onSwipe && S.zoom <= 1.01) {
+        const dx = ct.clientX - swipe.x;
+        const dy = ct.clientY - swipe.y;
+        const dt = Date.now() - swipe.t;
+        const scrolledX = Math.abs(container.scrollLeft - swipe.sl) > 2;
+        const scrolledY = Math.abs(container.scrollTop - swipe.st) > 2;
+        if (dt < 600 && Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 1.5 && !scrolledX) { opts.onSwipe(dx < 0 ? 'left' : 'right'); swipe = null; tap = null; return; }
+        if (dt < 600 && Math.abs(dy) > 70 && Math.abs(dy) > Math.abs(dx) * 1.5 && !scrolledY) { opts.onSwipe(dy < 0 ? 'up' : 'down'); swipe = null; tap = null; return; }
+      }
+      swipe = null;
+      if (!tap || tap.moved || Date.now() - tap.t > 400) { tap = null; return; }
+      const x = ct.clientX;
+      const y = ct.clientY;
+      tap = null;
+      const now = Date.now();
+      if (now - lastTap < 280) {
+        clearTimeout(singleTimer);
+        lastTap = 0;
+        const r = container.getBoundingClientRect();
+        const target = S.zoom > 1.05 ? 1 : 2.2;
+        applyZoom(target, x - r.left, y - r.top, { z: S.zoom, fx: x - r.left, fy: y - r.top, sx: container.scrollLeft, sy: container.scrollTop });
+        e.preventDefault();
+        return;
+      }
+      lastTap = now;
+      clearTimeout(singleTimer);
+      singleTimer = setTimeout(() => opts.onTap(x, y), 260);
+    }
+    function applyZoom(z, fx, fy, base) {
+      const old = base.z;
+      S.zoom = z;
+      opts.resize();
+      const ratio = z / old;
+      container.scrollLeft = (base.sx + fx) * ratio - fx;
+      container.scrollTop = (base.sy + fy) * ratio - fy;
+    }
+    // Souris (ordinateur) : clic simple.
+    function onClick(e) {
+      if (e.pointerType === 'touch' || e.sourceCapabilities && e.sourceCapabilities.firesTouchEvents) return;
+      if (e.target.closest('button')) return;
+      opts.onTap(e.clientX, e.clientY);
+    }
+    function onWheel(e) {
+      if (!e.ctrlKey) return;
+      e.preventDefault();
+      const r = container.getBoundingClientRect();
+      const z = Math.max(1, Math.min(4, S.zoom * (e.deltaY < 0 ? 1.1 : 0.9)));
+      applyZoom(z, e.clientX - r.left, e.clientY - r.top, { z: S.zoom, fx: e.clientX - r.left, fy: e.clientY - r.top, sx: container.scrollLeft, sy: container.scrollTop });
+    }
+    let touched = false;
+    const ts = (e) => { touched = true; onStart(e); };
+    container.addEventListener('touchstart', ts, { passive: true });
+    container.addEventListener('touchmove', onMove, { passive: false });
+    container.addEventListener('touchend', onEnd, { passive: false });
+    const ck = (e) => { if (!touched) onClick(e); };
+    container.addEventListener('click', ck);
+    container.addEventListener('wheel', onWheel, { passive: false });
+    S.cleanup.push(() => {
+      clearTimeout(singleTimer);
+      container.removeEventListener('touchstart', ts);
+      container.removeEventListener('touchmove', onMove);
+      container.removeEventListener('touchend', onEnd);
+      container.removeEventListener('click', ck);
+      container.removeEventListener('wheel', onWheel);
+    });
+  }
+
+  // ---------- Mode webtoon ----------
+  function buildWebtoon() {
+    const s = MR.settings.get();
+    const n = S.pages.urls.length;
+    S.stage.className = 'rd-stage wt-stage';
+    S.stage.innerHTML = `<div class="wt" style="--gap:${s.pageGap}px">${Array.from({ length: n }, (_, i) =>
+      `<div class="wt-page" data-i="${i}"><img alt="Page ${i + 1}"><span class="wt-ph">${i + 1}</span></div>`).join('')}
+      <div class="wt-endwrap">${endCard()}</div></div>`;
+    const wt = $('.wt', S.stage);
+    wireEnd(wt);
+    const pagesEl = $$('.wt-page', wt);
+    wt.style.width = S.zoom * 100 + '%';
+
+    pagesEl.forEach((el) => {
+      const img = $('img', el);
+      img.onload = () => el.classList.add('ok');
+      img.onerror = () => el.classList.add('err');
+      el.addEventListener('click', (e) => {
+        if (el.classList.contains('err') || $('img', el).classList.contains('err')) {
+          e.stopPropagation();
+          el.classList.remove('err');
+          setImg(img, +el.dataset.i, true);
+        }
+      });
+    });
+
+    const io = new IntersectionObserver((entries) => {
+      for (const en of entries) {
+        if (!en.isIntersecting) continue;
+        const el = en.target;
+        const img = $('img', el);
+        if (!img.src && !img.dataset.loading) {
+          img.dataset.loading = '1';
+          setImg(img, +el.dataset.i).finally(() => delete img.dataset.loading);
+        }
+      }
+    }, { root: S.stage, rootMargin: '200% 0px' });
+    pagesEl.forEach((el) => io.observe(el));
+
+    // Fin du chapitre : marquer lu + chapitre suivant automatique
+    const endEl = $('.wt-endwrap', wt);
+    let autoTimer = null;
+    const endIo = new IntersectionObserver((entries) => {
+      const en = entries[0];
+      if (!S) return;
+      if (en.isIntersecting && en.intersectionRatio > 0.6) {
+        S.page = n - 1;
+        updateIndicators();
+        saveProgress(true);
+        if (s.autoNext && S.next && !autoTimer) {
+          const lbl = $('.rd-auto', endEl);
+          let left = 3;
+          const tick = () => {
+            if (!S) return;
+            if (lbl) lbl.textContent = `Chapitre suivant dans ${left} s…`;
+            if (left-- <= 0) return goChapter(1);
+            autoTimer = setTimeout(tick, 1000);
+          };
+          tick();
+        }
+      } else if (autoTimer) {
+        clearTimeout(autoTimer);
+        autoTimer = null;
+        const lbl = $('.rd-auto', endEl);
+        if (lbl) lbl.textContent = '';
+      }
+    }, { root: S.stage, threshold: [0, 0.6, 1] });
+    endIo.observe(endEl);
+
+    // Page courante selon la position de défilement
+    let raf = 0;
+    let lastY = S.stage.scrollTop;
+    const onScroll = () => {
+      if (raf) return;
+      raf = requestAnimationFrame(() => {
+        raf = 0;
+        if (!S) return;
+        const y = S.stage.scrollTop;
+        if (Math.abs(y - lastY) > 30 && S.ui) setUi(false);
+        lastY = y;
+        const mid = y + S.stage.clientHeight * 0.35;
+        let cur = 0;
+        for (let i = 0; i < pagesEl.length; i++) {
+          if (pagesEl[i].offsetTop <= mid) cur = i;
+          else break;
+        }
+        if (S.page < n) setPage(cur);
+      });
+    };
+    S.stage.addEventListener('scroll', onScroll, { passive: true });
+
+    gestures(S.stage, {
+      resize: () => (wt.style.width = S.zoom * 100 + '%'),
+      onTap: (x, y) => {
+        const h = S.stage.clientHeight;
+        if (S.ui || !MR.settings.get().tapZones) return toggleUi();
+        if (y < h * 0.25) step(-1);
+        else if (y > h * 0.75) step(1);
+        else toggleUi();
+      },
+    });
+
+    S.cleanup.push(() => {
+      io.disconnect();
+      endIo.disconnect();
+      clearTimeout(autoTimer);
+      S && S.stage && S.stage.removeEventListener('scroll', onScroll);
+    });
+
+    // Reprise à la page enregistrée
+    const start = Math.min(S.page, n - 1);
+    if (start > 0) {
+      const target = pagesEl[start];
+      const imgsBefore = pagesEl.slice(Math.max(0, start - 2), start + 1).map((el) => setImg($('img', el), +el.dataset.i, true));
+      S.stage.scrollTop = target.offsetTop;
+      Promise.all(imgsBefore).then(() => requestAnimationFrame(() => { if (S && S.stage) S.stage.scrollTop = target.offsetTop; }));
+    }
+  }
+
+  // ---------- Mode page par page ----------
+  function buildPaged() {
+    S.stage.className = 'rd-stage pg-stage';
+    S.stage.innerHTML = `<div class="pg-view"><img class="pg-img" alt=""><div class="pg-spin spinner"></div><div class="pg-err" hidden><p>Image indisponible</p><button class="btn">Réessayer</button></div><div class="pg-end" hidden></div></div>`;
+    const view = $('.pg-view', S.stage);
+    const img = $('.pg-img', S.stage);
+    S.pg = { view, img };
+    img.onload = () => {
+      $('.pg-spin', S.stage).hidden = true;
+      sizePaged();
+    };
+    $('.pg-err button', S.stage).onclick = (e) => { e.stopPropagation(); showPaged(S.page, true); };
+    const onResize = () => sizePaged();
+    window.addEventListener('resize', onResize);
+    S.cleanup.push(() => window.removeEventListener('resize', onResize));
+
+    gestures(view, {
+      resize: sizePaged,
+      onSwipe: (dir) => {
+        if (S.mode === 'vertical') {
+          if (dir === 'up') step(1);
+          else if (dir === 'down') step(-1);
+          return;
+        }
+        if (dir === 'left') step(S.mode === 'rtl' ? -1 : 1);
+        else if (dir === 'right') step(S.mode === 'rtl' ? 1 : -1);
+      },
+      onTap: (x, y) => {
+        const w = view.clientWidth;
+        const h = view.clientHeight;
+        if (S.ui || !MR.settings.get().tapZones || S.zoom > 1.01) return toggleUi();
+        if (S.mode === 'vertical') {
+          if (y < h * 0.3) return step(-1);
+          if (y > h * 0.7) return step(1);
+        }
+        if (x < w * 0.33) step(S.mode === 'rtl' ? 1 : -1);
+        else if (x > w * 0.67) step(S.mode === 'rtl' ? -1 : 1);
+        else toggleUi();
+      },
+    });
+    showPaged(S.page);
+  }
+
+  function sizePaged() {
+    if (!S || !S.pg) return;
+    const { view, img } = S.pg;
+    if (!img.naturalWidth) return;
+    const W = view.clientWidth;
+    const H = view.clientHeight;
+    const fit = MR.settings.get().fit;
+    const sc = fit === 'width' ? W / img.naturalWidth : fit === 'height' ? H / img.naturalHeight : Math.min(W / img.naturalWidth, H / img.naturalHeight);
+    img.style.width = Math.round(img.naturalWidth * sc * S.zoom) + 'px';
+    img.style.height = Math.round(img.naturalHeight * sc * S.zoom) + 'px';
+  }
+
+  function showPaged(i, force) {
+    if (!S || !S.pg) return;
+    const n = S.pages.urls.length;
+    const { view, img } = S.pg;
+    const endEl = $('.pg-end', S.stage);
+    S.zoom = 1;
+    if (i >= n) {
+      // Écran de fin
+      S.page = n;
+      img.hidden = true;
+      $('.pg-spin', S.stage).hidden = true;
+      $('.pg-err', S.stage).hidden = true;
+      endEl.hidden = false;
+      endEl.innerHTML = endCard();
+      wireEnd(endEl);
+      updateIndicators();
+      return;
+    }
+    endEl.hidden = true;
+    img.hidden = false;
+    $('.pg-err', S.stage).hidden = true;
+    const changed = S.page !== i;
+    S.page = i;
+    if (changed || force) saveProgress();
+    updateIndicators();
+    $('.pg-spin', S.stage).hidden = false;
+    img.removeAttribute('src');
+    img.style.width = img.style.height = '';
+    view.scrollTop = 0;
+    view.scrollLeft = S.mode === 'rtl' ? view.scrollWidth : 0;
+    if (force) S.imgs[i] = null;
+    loadPage(i, true)
+      .then((u) => {
+        if (!S || S.page !== i) return;
+        img.src = u;
+      })
+      .catch(() => {
+        if (!S || S.page !== i) return;
+        $('.pg-spin', S.stage).hidden = true;
+        $('.pg-err', S.stage).hidden = false;
+      });
+    // Préchargement des pages suivantes
+    for (let k = 1; k <= 4; k++) loadPage(i + k).catch(() => {});
+    if (i === n - 1) saveProgress(true);
+  }
+
+  // ---------- Réglages du lecteur ----------
+  function openSettings() {
+    const s = MR.settings.get();
+    const seg = (name, opts, cur) =>
+      `<div class="seg" data-seg="${name}">${opts.map(([v, l]) => `<button class="${String(cur) === String(v) ? 'on' : ''}" data-v="${v}">${l}</button>`).join('')}</div>`;
+    const tog = (name, label) => `<label class="set-row"><span>${label}</span><input type="checkbox" class="switch" data-tog="${name}" ${s[name] ? 'checked' : ''}></label>`;
+    const el = document.createElement('div');
+    el.className = 'sheet-wrap rd-sheet';
+    el.innerHTML = `<div class="sheet">
+      <div class="sheet-title">Mode de lecture <small class="muted">(pour cette série)</small></div>
+      ${seg('mode', MODES.map((m) => [m[0], m[1]]), S.mode)}
+      ${S.mode !== 'webtoon' ? `<div class="sheet-title">Ajustement</div>${seg('fit', [['screen', 'Écran'], ['width', 'Largeur'], ['height', 'Hauteur']], s.fit)}` : `<div class="sheet-title">Espace entre les pages</div>${seg('pageGap', [[0, 'Aucun'], [8, 'Petit'], [24, 'Grand']], s.pageGap)}`}
+      <div class="sheet-title">Fond</div>
+      ${seg('bg', [['black', 'Noir'], ['gray', 'Gris'], ['white', 'Blanc']], s.bg)}
+      <div class="sheet-title">Luminosité</div>
+      <input type="range" min="20" max="100" value="${s.brightness}" id="rd-bright" class="block-range">
+      ${tog('tapZones', 'Zones de tapotement')}
+      ${tog('autoNext', 'Chapitre suivant automatique')}
+      ${tog('showPageNum', 'Numéro de page')}
+      ${tog('keepAwake', "Garder l'écran allumé")}
+      ${tog('dataSaver', 'Économie de données')}
+      <button class="btn block" id="rd-ext">Ouvrir ce chapitre sur MangaDex</button>
+    </div>`;
+    const close = () => el.remove();
+    el.onclick = (e) => { if (e.target === el) close(); };
+    root.appendChild(el);
+
+    $$('[data-seg]', el).forEach((segEl) => {
+      $$('button', segEl).forEach((b) => (b.onclick = async () => {
+        const name = segEl.dataset.seg;
+        const v = b.dataset.v;
+        $$('button', segEl).forEach((x) => x.classList.toggle('on', x === b));
+        if (name === 'mode') { close(); return setMode(v); }
+        await MR.settings.set({ [name]: name === 'pageGap' ? +v : v });
+        if (name === 'bg') S.el.className = S.el.className.replace(/bg-\w+/, 'bg-' + v);
+        if (name === 'fit') sizePaged();
+        if (name === 'pageGap') { const wt = $('.wt', S.stage); if (wt) wt.style.setProperty('--gap', v + 'px'); }
+      }));
+    });
+    $('#rd-bright', el).oninput = (e) => {
+      $('.rd-dim', root).style.opacity = ((100 - e.target.value) / 100) * 0.85;
+    };
+    $('#rd-bright', el).onchange = (e) => MR.settings.set({ brightness: +e.target.value });
+    $$('[data-tog]', el).forEach((t) => (t.onchange = async () => {
+      const name = t.dataset.tog;
+      await MR.settings.set({ [name]: t.checked });
+      if (name === 'showPageNum') $('.rd-pnum', root).hidden = !t.checked;
+      if (name === 'keepAwake') MR.native.keepAwake(t.checked);
+      if (name === 'dataSaver') {
+        close();
+        const r = MR.route();
+        const page = S.page;
+        S = (teardown(), null);
+        open(Object.assign({}, r, { page }));
+      }
+    }));
+    $('#rd-ext', el).onclick = () => MR.native.openExternal(S.source.chapterUrl(S.chapter.id));
+  }
+
+  function handleBack() {
+    const sh = root.querySelector('.sheet-wrap');
+    if (sh) { sh.remove(); return true; }
+    return false;
+  }
+
+  MR.reader = {
+    open,
+    close,
+    isOpen: () => !root.hidden,
+    handleBack,
+    neighbor,
+  };
+})(self);

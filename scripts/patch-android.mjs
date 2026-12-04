@@ -1,0 +1,29 @@
+// Prépare le projet Android généré par Capacitor (utilisé par GitHub Actions).
+import fs from 'node:fs';
+
+const build = parseInt(process.env.BUILD_NUMBER || '1', 10);
+const javaDir = 'android/app/src/main/java/com/lecteurmanga/app';
+
+// 1. Code natif (plein écran immersif, écran allumé)
+for (const f of ['MainActivity.java', 'ImmersivePlugin.java']) {
+  fs.copyFileSync(`android-overrides/${f}`, `${javaDir}/${f}`);
+}
+
+// 2. Numéro de version
+const gradle = 'android/app/build.gradle';
+let g = fs.readFileSync(gradle, 'utf8');
+g = g.replace(/versionCode \d+/, `versionCode ${build}`).replace(/versionName "[^"]*"/, `versionName "1.0.${build}"`);
+fs.writeFileSync(gradle, g);
+
+// 3. Permissions : on retire la localisation ajoutée par le plugin de tâche de fond
+const manifest = 'android/app/src/main/AndroidManifest.xml';
+let m = fs.readFileSync(manifest, 'utf8');
+if (!m.includes('xmlns:tools')) m = m.replace('<manifest ', '<manifest xmlns:tools="http://schemas.android.com/tools" ');
+const remove = ['ACCESS_COARSE_LOCATION', 'ACCESS_FINE_LOCATION', 'ACCESS_BACKGROUND_LOCATION']
+  .filter((p) => !m.includes(`android.permission.${p}" tools:node`))
+  .map((p) => `    <uses-permission android:name="android.permission.${p}" tools:node="remove" />`)
+  .join('\n');
+if (remove) m = m.replace('</manifest>', `${remove}\n</manifest>`);
+fs.writeFileSync(manifest, m);
+
+console.log(`Android prêt : version 1.0.${build} (${build})`);

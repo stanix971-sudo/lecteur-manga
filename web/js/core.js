@@ -1,0 +1,175 @@
+/* Stockage local (IndexedDB), réglages, bibliothèque et progression. */
+(function (g) {
+  'use strict';
+  const MR = (g.MR = g.MR || {});
+
+  // ---------- IndexedDB clé/valeur ----------
+  const DB_NAME = 'lecteur-manga';
+  const STORE = 'kv';
+  let dbp = null;
+  function openDB() {
+    if (!dbp) {
+      dbp = new Promise((resolve, reject) => {
+        const r = indexedDB.open(DB_NAME, 1);
+        r.onupgradeneeded = () => r.result.createObjectStore(STORE);
+        r.onsuccess = () => resolve(r.result);
+        r.onerror = () => reject(r.error);
+      });
+    }
+    return dbp;
+  }
+  async function tx(mode, fn) {
+    const db = await openDB();
+    return new Promise((resolve, reject) => {
+      const t = db.transaction(STORE, mode);
+      const req = fn(t.objectStore(STORE));
+      t.oncomplete = () => resolve(req ? req.result : undefined);
+      t.onerror = () => reject(t.error);
+      t.onabort = () => reject(t.error);
+    });
+  }
+  const kv = {
+    get: (k) => tx('readonly', (s) => s.get(k)),
+    set: (k, v) => tx('readwrite', (s) => s.put(v, k)),
+    del: (k) => tx('readwrite', (s) => s.delete(k)),
+    keys: () => tx('readonly', (s) => s.getAllKeys()),
+  };
+  MR.kv = kv;
+
+  // ---------- Réglages ----------
+  const DEFAULTS = {
+    langs: ['fr', 'en'],
+    contentRating: ['safe', 'suggestive'],
+    defaultMode: 'auto', // auto | webtoon | ltr | rtl | vertical
+    fit: 'screen', // screen | width | height
+    bg: 'black', // black | gray | white
+    brightness: 100,
+    pageGap: 0,
+    dataSaver: false,
+    tapZones: true,
+    keepAwake: true,
+    autoNext: true,
+    showPageNum: true,
+    notifications: true,
+    proxy: '',
+  };
+  let settingsCache = null;
+  MR.settings = {
+    DEFAULTS,
+    async load() {
+      if (!settingsCache) settingsCache = Object.assign({}, DEFAULTS, (await kv.get('settings')) || {});
+      return settingsCache;
+    },
+    get() {
+      return settingsCache || Object.assign({}, DEFAULTS);
+    },
+    async set(patch) {
+      const s = await this.load();
+      Object.assign(s, patch);
+      await kv.set('settings', s);
+      if (MR.onSettingsChange) MR.onSettingsChange(s);
+      return s;
+    },
+  };
+
+  // ---------- Bibliothèque ----------
+  MR.key = (source, id) => source + ':' + id;
+  MR.library = {
+    async all() {
+      return (await kv.get('library')) || {};
+    },
+    async get(key) {
+      return (await this.all())[key] || null;
+    },
+    async has(key) {
+      return !!(await this.get(key));
+    },
+    async add(entry) {
+      const lib = await this.all();
+      lib[entry.key] = Object.assign({ addedAt: Date.now(), newCount: 0 }, lib[entry.key] || {}, entry);
+      await kv.set('library', lib);
+      if (MR.onLibraryChange) MR.onLibraryChange(lib);
+      return lib[entry.key];
+    },
+    async update(key, patch) {
+      const lib = await this.all();
+      if (!lib[key]) return null;
+      Object.assign(lib[key], patch);
+      await kv.set('library', lib);
+      if (MR.onLibraryChange) MR.onLibraryChange(lib);
+      return lib[key];
+    },
+    async remove(key) {
+      const lib = await this.all();
+      delete lib[key];
+      await kv.set('library', lib);
+      if (MR.onLibraryChange) MR.onLibraryChange(lib);
+    },
+  };
+
+  // ---------- Progression ----------
+  MR.progress = {
+    async get(key) {
+      return (await kv.get('prog:' + key)) || { chapters: {}, last: null };
+    },
+    async savePage(key, chapter, page, total) {
+      const p = await this.get(key);
+      const c = p.chapters[chapter.id] || {};
+      c.page = page;
+      c.total = total;
+      c.at = Date.now();
+      if (total && page >= total - 1) c.read = true;
+      p.chapters[chapter.id] = c;
+      p.last = { chapterId: chapter.id, label: chapter.label, num: chapter.num, page, total, at: Date.now() };
+      await kv.set('prog:' + key, p);
+      return p;
+    },
+    async setRead(key, chapterIds, read) {
+      const p = await this.get(key);
+      for (const id of chapterIds) {
+        const c = p.chapters[id] || {};
+        c.read = !!read;
+        if (!read) c.page = 0;
+        p.chapters[id] = c;
+      }
+      await kv.set('prog:' + key, p);
+      return p;
+    },
+  };
+
+  // ---------- Historique ----------
+  MR.history = {
+    async all() {
+      return (await kv.get('history')) || [];
+    },
+    async push(item) {
+      let h = await this.all();
+      h = h.filter((x) => x.key !== item.key);
+      h.unshift(Object.assign({ at: Date.now() }, item));
+      await kv.set('history', h.slice(0, 60));
+    },
+    async remove(key) {
+      const h = (await this.all()).filter((x) => x.key !== key);
+      await kv.set('history', h);
+    },
+  };
+
+  // ---------- Nouveaux chapitres ----------
+  MR.updates = {
+    async all() {
+      return (await kv.get('updates')) || [];
+    },
+    async add(items) {
+      const cur = await this.all();
+      const known = new Set(cur.map((x) => x.chapterId));
+      const fresh = items.filter((x) => !known.has(x.chapterId));
+      if (!fresh.length) return [];
+      const merged = fresh.concat(cur).sort((a, b) => b.at - a.at).slice(0, 300);
+      await kv.set('updates', merged);
+      return fresh;
+    },
+    async clear() {
+      await kv.set('updates', []);
+    },
+  };
+})(self);

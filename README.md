@@ -1,0 +1,58 @@
+# Lecteur Manga
+
+Application perso pour lire des mangas, manhwas et manhuas depuis **MangaDex**, suivre ses séries et être prévenu des nouveaux chapitres.
+
+- **Application Android (APK)** : c'est la version principale. Elle charge l'interface publiée sur GitHub Pages, donc chaque modification poussée sur GitHub arrive automatiquement dans l'app, sans réinstaller.
+- **Site web** : https://stanix971-sudo.github.io/lecteur-manga/ (même interface). MangaDex bloque la lecture depuis un site tiers dans un navigateur, la lecture complète se fait donc dans l'app Android.
+
+## Installer l'app sur Android
+
+1. Sur le téléphone, ouvrir https://github.com/stanix971-sudo/lecteur-manga/releases/latest
+2. Toucher **lecteur-manga.apk** pour le télécharger.
+3. Ouvrir le fichier téléchargé. Android demande d'autoriser l'installation depuis le navigateur : accepter, puis **Installer**.
+4. Ouvrir **Lecteur Manga** et autoriser les notifications.
+
+## Mises à jour
+
+| Ce qui change | Comment ça arrive sur le téléphone |
+| --- | --- |
+| Interface, lecteur, fonctionnalités (`web/`) | Automatique : publié sur GitHub Pages en ~1 min, visible à la prochaine ouverture de l'app. |
+| Partie native Android (`android-overrides/`, `www/`, `capacitor.config.json`, `package.json`) | Un nouvel APK est construit et publié dans *Releases*. L'app affiche « Nouvelle version » et propose de le télécharger ; l'installer par-dessus garde les données. |
+
+## Fonctionnalités
+
+- Bibliothèque, « Reprendre la lecture », historique, nouveautés.
+- Explorer : recherche, populaires, mis à jour, nouveaux, mieux notés, filtres Manga / Manhwa / Manhua.
+- Fiche série : suivre, continuer, chapitres par langue (français en priorité), une version par chapitre, marquer comme lu.
+- Lecteur plein écran :
+  - modes **Webtoon** (défilement continu), **Manga ←** (droite → gauche), **BD →** (gauche → droite), **Vertical ↓** (page par page) ; mode mémorisé par série, choix automatique (webtoon pour les manhwas) ;
+  - zoom par pincement et double-tap, ajustement écran / largeur / hauteur ;
+  - zones de tapotement, balayage, curseur de pages, chapitre précédent / suivant, enchaînement automatique ;
+  - luminosité, fond noir / gris / blanc, espacement des pages, écran toujours allumé, économie de données ;
+  - progression enregistrée à la page près.
+- Notifications de nouveaux chapitres en arrière-plan (environ toutes les 30 min, selon Android).
+- Sauvegarde / restauration des données (Réglages).
+
+## Structure
+
+```
+web/                 Interface (HTML/CSS/JS sans compilation) publiée sur GitHub Pages
+  js/core.js         Stockage local (IndexedDB), réglages, bibliothèque, progression
+  js/net.js          Réseau : client HTTP natif dans l'app, proxy optionnel dans un navigateur
+  js/source-*.js     Sources de contenu (MangaDex). Ajouter une source = un nouveau fichier avec la même interface
+  js/reader.js       Lecteur
+  js/app.js          Écrans et navigation
+www/                 Fichiers embarqués dans l'APK (page hors connexion, tâche de fond)
+android-overrides/   Code Android ajouté (plein écran immersif, écran allumé)
+.github/workflows/   pages.yml (site) et android.yml (APK signé + Release)
+```
+
+## Développement
+
+```bash
+npx http-server web -p 8080   # aperçu de l'interface
+```
+
+L'APK est signé avec la clé chiffrée `android-overrides/signing.jks`, dont le mot de passe est le secret `KEYSTORE_PASSWORD` du dépôt (*Settings → Secrets and variables → Actions*). Toujours garder la même clé : un APK signé avec une autre clé ne s'installe pas par-dessus l'ancien.
+
+Contenus fournis par [MangaDex](https://mangadex.org) via son API officielle, dans le respect de ses limites (débit, User-Agent, rapports MangaDex@Home).

@@ -1,0 +1,89 @@
+name: Application Android (APK)
+
+# L'APK affiche le site publié sur GitHub Pages : les changements de l'interface
+# arrivent automatiquement sans réinstaller. Un nouvel APK n'est construit que
+# lorsque la partie native change (ou à la demande).
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'android-overrides/**'
+      - 'www/**'
+      - 'assets/**'
+      - 'scripts/**'
+      - 'capacitor.config.json'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.github/workflows/android.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Dépendances
+        run: npm ci
+
+      - name: Projet Android
+        run: |
+          npx cap add android
+          npx capacitor-assets generate --android --iconBackgroundColor '#e2412b' --splashBackgroundColor '#111214'
+          npx cap sync android
+          node scripts/patch-android.mjs
+        env:
+          BUILD_NUMBER: ${{ github.run_number }}
+
+      - name: Compilation
+        working-directory: android
+        run: ./gradlew assembleRelease --no-daemon --stacktrace
+
+      - name: Signature
+        # La clé (android-overrides/signing.jks) est chiffrée : son mot de passe est
+        # dans le secret KEYSTORE_PASSWORD. Toujours la même clé, pour que chaque
+        # nouvel APK s'installe par-dessus le précédent.
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_PASSWORD" ]; then
+            echo "::error::Ajoute le secret KEYSTORE_PASSWORD (Settings > Secrets and variables > Actions)."
+            exit 1
+          fi
+          BT="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)"
+          "$BT/zipalign" -p -f 4 android/app/build/outputs/apk/release/app-release-unsigned.apk aligned.apk
+          "$BT/apksigner" sign --ks android-overrides/signing.jks --ks-pass env:KEYSTORE_PASSWORD --ks-key-alias lecteur --out lecteur-manga.apk aligned.apk
+          "$BT/apksigner" verify lecteur-manga.apk
+
+      - name: Publication (GitHub Release)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT_MSG: ${{ github.event.head_commit.message || 'build manuel' }}
+        run: |
+          TAG="v1.0.${{ github.run_number }}"
+          gh release create "$TAG" lecteur-manga.apk \
+            --title "Lecteur Manga 1.0.${{ github.run_number }}" \
+            --notes "Télécharge **lecteur-manga.apk** sur ton téléphone Android puis ouvre-le pour l'installer (ou le mettre à jour). Modifications : $COMMIT_MSG" \
+            --latest
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lecteur-manga-apk
+          path: lecteur-manga.apk
