@@ -17,7 +17,7 @@ g = g.replace(/versionCode \d+/, `versionCode ${build}`).replace(/versionName "[
 // (reconnaissance du texte via les services Google Play : modèle non inclus dans l'APK)
 if (!g.includes('com.google.mlkit:translate')) {
   g = g.replace(/dependencies\s*\{/, (m) => `${m}
-    implementation 'com.google.android.gms:play-services-mlkit-text-recognition:19.0.1'
+    implementation 'com.google.mlkit:text-recognition:16.0.1'
     implementation 'com.google.mlkit:translate:17.0.3'`);
 }
 // APK plus léger : uniquement les processeurs des téléphones Android (ARM)

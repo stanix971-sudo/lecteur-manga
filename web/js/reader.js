@@ -707,6 +707,31 @@
     return trReady;
   }
 
+  // Réduit la page avant l'analyse (moins de mémoire, envoi plus rapide vers le téléphone).
+  async function shrinkForOcr(blob) {
+    try {
+      const bmp = await createImageBitmap(blob);
+      const scale = Math.min(1, 1080 / bmp.width, 14000 / bmp.height, Math.sqrt(1.2e7 / (bmp.width * bmp.height)));
+      if (scale >= 1 && blob.type === 'image/jpeg' && blob.size < 3e6) {
+        bmp.close && bmp.close();
+        return blob;
+      }
+      const c = document.createElement('canvas');
+      c.width = Math.max(1, Math.round(bmp.width * scale));
+      c.height = Math.max(1, Math.round(bmp.height * scale));
+      const ctx = c.getContext('2d');
+      ctx.fillStyle = '#fff';
+      ctx.fillRect(0, 0, c.width, c.height);
+      ctx.drawImage(bmp, 0, 0, c.width, c.height);
+      bmp.close && bmp.close();
+      const out = await new Promise((res) => c.toBlob(res, 'image/jpeg', 0.85));
+      c.width = c.height = 0;
+      return out || blob;
+    } catch (e) {
+      return blob;
+    }
+  }
+
   function translationFor(i) {
     const url = S.pages.urls[i];
     if (trCache.has(url)) return trCache.get(url);
@@ -715,7 +740,7 @@
       await ensureModel();
       const objUrl = await loadPage(i);
       if (!objUrl) return { blocks: [] };
-      const blob = await (await fetch(objUrl)).blob();
+      const blob = await shrinkForOcr(await (await fetch(objUrl)).blob());
       return MR.native.translateImage(await blobToBase64(blob), 'en', 'fr');
     });
     trChain = job.catch(() => {});

@@ -125,6 +125,123 @@ for (const mode of target ? ['webtoon', 'rtl'] : []) {
   }
 }
 
+// 4. Parcours complet de l'interface (comme un utilisateur)
+const pageErrors = [];
+const watchErrors = (pg) => {
+  pg.on('pageerror', (e) => pageErrors.push(e.message));
+  pg.on('console', (m) => { if (m.type() === 'error' && !/Failed to load resource|net::ERR/.test(m.text())) pageErrors.push(m.text()); });
+};
+watchErrors(page);
+async function step(name, fn, ms = 90000) {
+  try {
+    const info = await withTimeout(fn(), ms, name);
+    ok(name, info || '');
+  } catch (e) {
+    ko(name, String(e.message || e).slice(0, 300));
+    try { await page.evaluate(() => 1); } catch (e2) { try { page = await connect(); watchErrors(page); } catch (e3) { log('reconnexion impossible', e3.message); } }
+  }
+}
+const go = (hash) => page.evaluate((h) => { location.hash = h; }, hash);
+const waitSel = (sel, ms = 60000) => page.waitForSelector(sel, { timeout: ms, state: 'attached' });
+
+await page.evaluate(async () => { await MR.settings.set({ translate: false, langs: ['fr', 'en'] }); localStorage.removeItem('exploreSource'); });
+
+await step('Explorer « Toutes » affiche des séries', async () => {
+  await go('#/'); await page.waitForTimeout(300); await go('#/explorer');
+  await waitSel('#results .card');
+  const n = await page.$$eval('#results .card', (e) => e.length);
+  const srcs = await page.$$eval('#results .src-badge', (e) => [...new Set(e.map((x) => x.textContent))].join(', '));
+  if (n < 4) throw new Error('seulement ' + n + ' séries');
+  return `${n} séries (${srcs})`;
+});
+await step('Recherche sur toutes les sources', async () => {
+  await page.fill('#q', 'solo');
+  await page.waitForTimeout(800);
+  await waitSel('#results h2.sec');
+  return (await page.$$eval('#results h2.sec', (e) => e.map((x) => x.textContent.trim()).join(' | ')));
+});
+for (const s of ['mangadex', 'animesama', 'fmteam', 'asura']) {
+  await step(`Explorer : source ${s}`, async () => {
+    await page.fill('#q', '');
+    await page.click(`#sources .chip[data-k=${s}]`);
+    await waitSel('#results .card');
+    return (await page.$$eval('#results .card', (e) => e.length)) + ' séries';
+  });
+}
+await step('Ouvrir une fiche et suivre la série', async () => {
+  await page.click('#sources .chip[data-k=mangadex]');
+  await waitSel('#results .card');
+  await page.click('#results .card >> nth=0');
+  await waitSel('#btn-follow:not([disabled])');
+  await waitSel('.ch-link');
+  if (!(await page.$eval('#btn-follow', (b) => b.classList.contains('on')))) await page.click('#btn-follow');
+  await page.waitForTimeout(500);
+  const n = await page.evaluate(async () => Object.keys(await MR.library.all()).length);
+  if (!n) throw new Error('bibliothèque vide');
+  return (await page.$eval('.hero-meta h2', (e) => e.textContent)) + `, ${await page.$$eval('.ch-link', (e) => e.length)} chapitres affichés`;
+});
+await step('Lire : bouton Lire puis chargement des images', async () => {
+  await page.click('#btn-read');
+  await waitSel('.rd');
+  await page.waitForFunction(() => document.querySelector('.wt-page.ok, .pg-img[src]'), null, { timeout: 60000 });
+  return await page.evaluate(() => document.querySelector('.rd').dataset.mode + ' · ' + document.querySelector('.rd-pnum').textContent);
+});
+for (const mode of ['webtoon', 'rtl', 'ltr', 'vertical']) {
+  await step(`Mode de lecture ${mode}`, async () => {
+    await page.evaluate(() => document.querySelector('.rd').classList.add('ui-on'));
+    await page.click(`.rd-modes .chip[data-mode=${mode}]`);
+    await page.waitForFunction((m) => document.querySelector('.rd') && document.querySelector('.rd').dataset.mode === m && document.querySelector('.wt-page.ok, .pg-img[src]'), mode, { timeout: 60000 });
+    if (mode !== 'webtoon') {
+      const before = await page.$eval('.rd-pnum', (e) => e.textContent);
+      await page.evaluate(() => document.dispatchEvent(new KeyboardEvent('keydown', { key: document.querySelector('.rd').dataset.mode === 'rtl' ? 'ArrowLeft' : 'ArrowRight' })));
+      await page.waitForTimeout(1500);
+      const after = await page.$eval('.rd-pnum', (e) => e.textContent);
+      if (before === after) throw new Error('la page ne change pas (' + before + ')');
+      return `${before} → ${after}`;
+    }
+    await page.evaluate(() => document.querySelector('.rd-stage').scrollBy(0, 2500));
+    await page.waitForTimeout(1500);
+    return await page.$eval('.rd-pnum', (e) => e.textContent);
+  });
+}
+await step('Chapitre suivant', async () => {
+  const before = await page.evaluate(() => location.hash);
+  const has = await page.$eval('#rd-next', (b) => !b.disabled);
+  if (!has) return 'pas de chapitre suivant (dernier chapitre)';
+  await page.evaluate(() => document.querySelector('#rd-next').click());
+  await page.waitForFunction((b) => location.hash !== b && document.querySelector('.wt-page.ok, .pg-img[src]'), before, { timeout: 60000 });
+  return await page.$eval('.rd-t2', (e) => e.textContent);
+});
+await step('Bouton retour Android (quitte le lecteur)', async () => {
+  device.shell('input keyevent 4');
+  await page.waitForFunction(() => !document.body.classList.contains('reading'), null, { timeout: 20000 });
+  return await page.evaluate(() => location.hash);
+});
+await step('Bibliothèque, reprise et historique', async () => {
+  await go('#/');
+  await waitSel('.grid .card');
+  await waitSel('.resume');
+  await go('#/historique');
+  await waitSel('.list .item');
+  return (await page.$$eval('.list .item', (e) => e.length)) + ' lectures dans l’historique';
+});
+await step('Vérifier les nouveaux chapitres', async () => {
+  await go('#/maj');
+  await waitSel('#btn-check');
+  const n = await page.evaluate(() => MR.checkNewChapters({ manual: true }));
+  return 'nouveaux chapitres trouvés : ' + n;
+});
+await step('Réglages : affichage, option et sauvegarde', async () => {
+  await go('#/reglages');
+  await waitSel('[data-set=translate]');
+  await page.click('#btn-backup');
+  await waitSel('#bk');
+  const len = await page.$eval('#bk', (e) => e.value.length);
+  await page.click('[data-close]');
+  return 'sauvegarde de ' + len + ' caractères';
+});
+pageErrors.length ? ko('Aucune erreur JavaScript', [...new Set(pageErrors)].slice(0, 5).join(' | ')) : ok('Aucune erreur JavaScript');
+
 await device.close();
 const report = results.map(([s, n, i]) => `${s.padEnd(6)} ${n}${i ? ' — ' + i : ''}`).join('\n');
 fs.writeFileSync('e2e-out/rapport.txt', report + '\n');

@@ -2,15 +2,16 @@ package com.lecteurmanga.app;
 
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.BitmapRegionDecoder;
 import android.graphics.Rect;
 import android.util.Base64;
+import android.util.Log;
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
-import com.google.android.gms.tasks.Task;
 import com.google.android.gms.tasks.Tasks;
 import com.google.mlkit.common.model.DownloadConditions;
 import com.google.mlkit.nl.translate.TranslateLanguage;
@@ -24,19 +25,32 @@ import com.google.mlkit.vision.text.TextRecognizer;
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Traduction des pages sur le téléphone (Google ML Kit, hors ligne) :
  * reconnaissance du texte des bulles puis traduction de chaque bloc.
+ * Tout le travail se fait sur un fil dédié, et aucune erreur (y compris
+ * le manque de mémoire) ne peut fermer l'application.
  */
 @CapacitorPlugin(name = "Translator")
 public class TranslatorPlugin extends Plugin {
 
+    private static final String TAG = "LecteurTranslator";
+    /** Largeur maximale analysée (au-delà, l'image est réduite). */
+    private static final int MAX_WIDTH = 1400;
+    /** Hauteur d'une tranche analysée (les webtoons très longs sont découpés). */
+    private static final int SLICE = 2400;
+    private static final int OVERLAP = 240;
+
+    private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private Translator translator;
     private String pair = "";
     private TextRecognizer recognizer;
 
-    private Translator getTranslator(String from, String to) {
+    private synchronized Translator getTranslator(String from, String to) {
         String p = from + ">" + to;
         if (translator == null || !p.equals(pair)) {
             if (translator != null) translator.close();
@@ -50,7 +64,7 @@ public class TranslatorPlugin extends Plugin {
         return translator;
     }
 
-    private TextRecognizer getRecognizer() {
+    private synchronized TextRecognizer getRecognizer() {
         if (recognizer == null) recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS);
         return recognizer;
     }
@@ -58,14 +72,21 @@ public class TranslatorPlugin extends Plugin {
     /** Télécharge le modèle de traduction si besoin (~30 Mo, une seule fois). */
     @PluginMethod
     public void prepare(PluginCall call) {
-        Translator t = getTranslator(call.getString("from", "en"), call.getString("to", "fr"));
-        t.downloadModelIfNeeded(new DownloadConditions.Builder().build())
-            .addOnSuccessListener(v -> call.resolve())
-            .addOnFailureListener(e -> call.reject("Téléchargement du modèle impossible : " + e.getMessage()));
+        final String from = call.getString("from", "en");
+        final String to = call.getString("to", "fr");
+        worker.execute(() -> {
+            try {
+                Tasks.await(getTranslator(from, to).downloadModelIfNeeded(new DownloadConditions.Builder().build()), 10, TimeUnit.MINUTES);
+                call.resolve();
+            } catch (Throwable e) {
+                Log.w(TAG, "prepare", e);
+                call.reject("Téléchargement du modèle de traduction impossible. Vérifie ta connexion.");
+            }
+        });
     }
 
     /** Le texte des mangas est souvent en MAJUSCULES : on le remet en casse normale pour mieux traduire. */
-    private static String normalize(String s) {
+    static String normalize(String s) {
         String text = s.replace('\n', ' ').replaceAll("\\s+", " ").trim();
         int letters = 0, upper = 0;
         for (char c : text.toCharArray()) {
@@ -89,73 +110,114 @@ public class TranslatorPlugin extends Plugin {
         return out.toString().replaceAll("\\bi\\b", "I").replaceAll("\\bi'", "I'");
     }
 
+    private static class Found {
+        String text;
+        int l, t, r, b;
+    }
+
     @PluginMethod
     public void translateImage(PluginCall call) {
-        String b64 = call.getString("image");
-        if (b64 == null) {
+        final String b64 = call.getString("image");
+        final String from = call.getString("from", "en");
+        final String to = call.getString("to", "fr");
+        if (b64 == null || b64.isEmpty()) {
             call.reject("Image manquante");
             return;
         }
-        final Bitmap bmp;
-        try {
-            byte[] bytes = Base64.decode(b64, Base64.DEFAULT);
-            bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
-        } catch (Exception e) {
-            call.reject("Image illisible");
-            return;
-        }
-        if (bmp == null) {
-            call.reject("Image illisible");
-            return;
-        }
-        final int w = bmp.getWidth();
-        final int h = bmp.getHeight();
-        final Translator t = getTranslator(call.getString("from", "en"), call.getString("to", "fr"));
-
-        getRecognizer()
-            .process(InputImage.fromBitmap(bmp, 0))
-            .addOnSuccessListener(result -> {
-                final List<Text.TextBlock> blocks = new ArrayList<>();
-                final List<String> sources = new ArrayList<>();
-                final List<Task<String>> tasks = new ArrayList<>();
-                for (Text.TextBlock b : result.getTextBlocks()) {
-                    String src = normalize(b.getText());
-                    if (b.getBoundingBox() == null || src.replaceAll("[^\\p{L}]", "").length() < 2) continue;
-                    blocks.add(b);
-                    sources.add(src);
-                    tasks.add(t.translate(src));
+        worker.execute(() -> {
+            BitmapRegionDecoder decoder = null;
+            try {
+                byte[] bytes = Base64.decode(b64, Base64.DEFAULT);
+                BitmapFactory.Options bounds = new BitmapFactory.Options();
+                bounds.inJustDecodeBounds = true;
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.length, bounds);
+                final int w = bounds.outWidth;
+                final int h = bounds.outHeight;
+                if (w <= 0 || h <= 0) {
+                    call.reject("Image illisible");
+                    return;
                 }
-                Tasks.whenAllComplete(tasks).addOnCompleteListener(done -> {
-                    JSArray arr = new JSArray();
-                    for (int i = 0; i < blocks.size(); i++) {
-                        Task<String> task = tasks.get(i);
-                        if (!task.isSuccessful()) continue;
-                        Rect r = blocks.get(i).getBoundingBox();
-                        JSObject o = new JSObject();
-                        o.put("text", sources.get(i));
-                        o.put("translated", task.getResult());
-                        o.put("x", r.left / (double) w);
-                        o.put("y", r.top / (double) h);
-                        o.put("w", r.width() / (double) w);
-                        o.put("h", r.height() / (double) h);
-                        arr.put(o);
+                int sample = 1;
+                while (w / sample > MAX_WIDTH) sample *= 2;
+
+                @SuppressWarnings("deprecation")
+                BitmapRegionDecoder d = BitmapRegionDecoder.newInstance(bytes, 0, bytes.length, false);
+                decoder = d;
+                final int slice = SLICE * sample;
+                final int overlap = OVERLAP * sample;
+                List<Found> found = new ArrayList<>();
+                for (int y = 0; y < h; y += slice - overlap) {
+                    int bottom = Math.min(h, y + slice);
+                    BitmapFactory.Options o = new BitmapFactory.Options();
+                    o.inSampleSize = sample;
+                    o.inPreferredConfig = Bitmap.Config.ARGB_8888;
+                    Bitmap part = decoder.decodeRegion(new Rect(0, y, w, bottom), o);
+                    if (part == null) continue;
+                    try {
+                        Text result = Tasks.await(getRecognizer().process(InputImage.fromBitmap(part, 0)), 60, TimeUnit.SECONDS);
+                        boolean first = y == 0;
+                        boolean last = bottom >= h;
+                        int keepFrom = y + (first ? 0 : overlap / 2);
+                        int keepTo = last ? h : bottom - overlap / 2;
+                        for (Text.TextBlock blk : result.getTextBlocks()) {
+                            Rect r = blk.getBoundingBox();
+                            if (r == null) continue;
+                            Found f = new Found();
+                            f.l = r.left * sample;
+                            f.r = r.right * sample;
+                            f.t = r.top * sample + y;
+                            f.b = r.bottom * sample + y;
+                            int cy = (f.t + f.b) / 2;
+                            if (cy < keepFrom || cy >= keepTo) continue; // déjà vu dans la tranche voisine
+                            f.text = normalize(blk.getText());
+                            if (f.text.replaceAll("[^\\p{L}]", "").length() < 2) continue;
+                            found.add(f);
+                        }
+                    } finally {
+                        part.recycle();
                     }
-                    JSObject ret = new JSObject();
-                    ret.put("blocks", arr);
-                    ret.put("width", w);
-                    ret.put("height", h);
-                    bmp.recycle();
-                    call.resolve(ret);
-                });
-            })
-            .addOnFailureListener(e -> {
-                bmp.recycle();
-                call.reject("Lecture du texte impossible : " + e.getMessage());
-            });
+                    if (bottom >= h) break;
+                }
+
+                Translator t = getTranslator(from, to);
+                Tasks.await(t.downloadModelIfNeeded(new DownloadConditions.Builder().build()), 10, TimeUnit.MINUTES);
+                JSArray arr = new JSArray();
+                for (Found f : found) {
+                    String translated;
+                    try {
+                        translated = Tasks.await(t.translate(f.text), 30, TimeUnit.SECONDS);
+                    } catch (Throwable e) {
+                        continue;
+                    }
+                    JSObject obj = new JSObject();
+                    obj.put("text", f.text);
+                    obj.put("translated", translated);
+                    obj.put("x", f.l / (double) w);
+                    obj.put("y", f.t / (double) h);
+                    obj.put("w", (f.r - f.l) / (double) w);
+                    obj.put("h", (f.b - f.t) / (double) h);
+                    arr.put(obj);
+                }
+                JSObject ret = new JSObject();
+                ret.put("blocks", arr);
+                ret.put("width", w);
+                ret.put("height", h);
+                call.resolve(ret);
+            } catch (OutOfMemoryError e) {
+                Log.w(TAG, "mémoire insuffisante", e);
+                call.reject("Image trop grande pour la traduction");
+            } catch (Throwable e) {
+                Log.w(TAG, "translateImage", e);
+                call.reject("Traduction impossible : " + e.getMessage());
+            } finally {
+                if (decoder != null) decoder.recycle();
+            }
+        });
     }
 
     @Override
     protected void handleOnDestroy() {
+        worker.shutdownNow();
         if (translator != null) translator.close();
         if (recognizer != null) recognizer.close();
     }

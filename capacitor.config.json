@@ -30,5 +30,6 @@
       "autoStart": true
     }
   },
-  "appendUserAgent": "LecteurMangaApp"
+  "appendUserAgent": "LecteurMangaApp",
+  "loggingBehavior": "none"
 }
