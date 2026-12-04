@@ -270,7 +270,7 @@ await step('Réglages : bouton Télécharger le modèle de traduction', async ()
   await go('#/reglages');
   await waitSel('#btn-tr-dl');
   await page.click('#btn-tr-dl');
-  await page.waitForFunction(() => !document.querySelector('#btn-tr-dl').disabled, null, { timeout: 600000 });
+  await page.waitForFunction(() => !/en cours/.test(document.querySelector('#tr-status').textContent), null, { timeout: 600000 });
   const t = await page.$eval('#tr-status', (e) => e.textContent);
   if (!/^Prêt/.test(t)) throw new Error(t);
   return t;
