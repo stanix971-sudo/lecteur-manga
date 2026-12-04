@@ -8,6 +8,9 @@ const results = [];
 const log = (...a) => console.log('[e2e]', ...a);
 const ok = (name, info = '') => { results.push(['OK', name, info]); log('OK  ', name, info); };
 const ko = (name, info = '') => { results.push(['ÉCHEC', name, info]); log('FAIL', name, info); };
+// Sites qui refusent les machines de test (protection anti-robot) : signalés sans faire échouer les tests.
+const warn = (name, info = '') => { results.push(['AVERT', name, info]); log('WARN', name, info); };
+const MAYBE_BLOCKED = new Set(['sushiscan', 'mangascantrad', 'mangasorigines']);
 fs.mkdirSync('e2e-out', { recursive: true });
 
 const [device] = await android.devices();
@@ -61,7 +64,7 @@ for (const s of sources) {
       if (r.en) englishChapters.push({ s, mangaId: r.mangaId, chapterId: r.en });
     } else ko(`Source ${s}`, JSON.stringify(r));
   } catch (e) {
-    ko(`Source ${s}`, String(e.message || e).slice(0, 300));
+    (MAYBE_BLOCKED.has(s) && /HTTP 403|anti-robot/.test(String(e.message)) ? warn : ko)(`Source ${s}`, String(e.message || e).slice(0, 300));
   }
 }
 
@@ -186,7 +189,7 @@ await step('Recherche sur toutes les sources', async () => {
   await waitSel('#results h2.sec');
   return (await page.$$eval('#results h2.sec', (e) => e.map((x) => x.textContent.trim()).join(' | ')));
 });
-for (const s of ['mangadex', 'animesama', 'fmteam', 'asura']) {
+for (const s of ['mangadex', 'animesama', 'fmteam', 'asura', 'poseidon', 'kingofshojo']) {
   await step(`Explorer : source ${s}`, async () => {
     await page.fill('#q', '');
     await page.click(`#sources .chip[data-k=${s}]`);
@@ -281,4 +284,4 @@ await device.close();
 const report = results.map(([s, n, i]) => `${s.padEnd(6)} ${n}${i ? ' — ' + i : ''}`).join('\n');
 fs.writeFileSync('e2e-out/rapport.txt', report + '\n');
 console.log('\n===== RAPPORT =====\n' + report + '\n===================');
-process.exit(results.some(([s]) => s !== 'OK') ? 1 : 0);
+process.exit(results.some(([s]) => s === 'ÉCHEC') ? 1 : 0);
