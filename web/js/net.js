@@ -65,13 +65,18 @@
     await throttle();
     const headers = Object.assign({ Accept: 'text/html,application/xhtml+xml,*/*', 'User-Agent': navigator.userAgent, 'Accept-Language': 'fr-FR,fr;q=0.9,en;q=0.8' }, opts.headers || {});
     if (native) {
-      const r = await Http.request({ url, method: 'GET', headers, responseType: 'text', connectTimeout: 15000, readTimeout: 25000 });
+      const req = { url, method: opts.method || 'GET', headers, responseType: 'text', connectTimeout: 15000, readTimeout: 25000 };
+      if (opts.form) {
+        req.headers['Content-Type'] = 'application/x-www-form-urlencoded; charset=UTF-8';
+        req.data = opts.form;
+      }
+      const r = await Http.request(req);
       if (r.status >= 400) throw new HttpError(r.status);
       return { text: typeof r.data === 'string' ? r.data : JSON.stringify(r.data), url: r.url || url };
     }
     let res;
     try {
-      res = await fetch(proxied(url));
+      res = await fetch(proxied(url), opts.form ? { method: opts.method || 'POST', body: new URLSearchParams(opts.form) } : undefined);
     } catch (e) {
       const err = new HttpError(0, 'Connexion impossible');
       err.cors = !MR.settings.get().proxy;

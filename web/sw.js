@@ -2,7 +2,7 @@
    (réseau d'abord), avec repli sur le cache hors connexion. */
 const VERSION = '__BUILD__';
 const CACHE = 'shell-' + VERSION;
-const SHELL = ['./', 'index.html', 'css/app.css', 'js/core.js', 'js/net.js', 'js/source-mangadex.js', 'js/source-animesama.js', 'js/source-fmteam.js', 'js/source-asura.js', 'js/native.js', 'js/reader.js', 'js/app.js', 'manifest.webmanifest', 'icons/icon-192.png'];
+const SHELL = ['./', 'index.html', 'css/app.css', 'js/core.js', 'js/net.js', 'js/source-mangadex.js', 'js/source-animesama.js', 'js/source-fmteam.js', 'js/source-asura.js', 'js/source-wp.js', 'js/native.js', 'js/reader.js', 'js/app.js', 'manifest.webmanifest', 'icons/icon-192.png'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).catch(() => {}));

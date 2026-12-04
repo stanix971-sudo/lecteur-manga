@@ -29,7 +29,7 @@ env.translate ? ok('Module de traduction présent') : ko('Module de traduction p
 const withTimeout = (p, ms, label) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('délai dépassé : ' + label)), ms))]);
 
 // 1. Sources : liste -> fiche -> chapitres -> pages -> première image
-const sources = ['mangadex', 'animesama', 'fmteam', 'asura'];
+const sources = ['mangadex', 'animesama', 'fmteam', 'asura', 'sushiscan', 'mangascantrad', 'mangasorigines', 'poseidon', 'kingofshojo'];
 const englishChapters = [];
 for (const s of sources) {
   try {

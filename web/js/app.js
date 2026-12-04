@@ -2,7 +2,7 @@
 (function (g) {
   'use strict';
   const MR = g.MR;
-  const SOURCE_ORDER = ['mangadex', 'animesama', 'fmteam', 'asura'];
+  const SOURCE_ORDER = ['mangadex', 'animesama', 'fmteam', 'asura', 'sushiscan', 'mangascantrad', 'mangasorigines', 'poseidon', 'kingofshojo'];
   const getSrc = (id) => MR.sources[id] || MR.sources.mangadex;
   const enc = encodeURIComponent;
   const splitKey = (key) => { const i = key.indexOf(':'); return [key.slice(0, i), key.slice(i + 1)]; };
@@ -489,7 +489,7 @@
 
       <h2 class="sec">Sources</h2>
       <div class="card-box"><p class="muted small">Les langues ci-dessus concernent MangaDex. Si un site change d'adresse, corrige-la ici.</p>
-        ${[['animesama', 'Anime-Sama', 'https://anime-sama.to'], ['fmteam', 'FMTeam', 'https://fmteam.fr'], ['asura', 'Asura Scans', 'https://asurascans.com']].map(([k, l, d]) =>
+        ${[['animesama', 'Anime-Sama', 'https://anime-sama.to'], ['fmteam', 'FMTeam', 'https://fmteam.fr'], ['asura', 'Asura Scans', 'https://asurascans.com'], ...SOURCE_ORDER.filter((k) => MR.sources[k] && MR.sources[k].defaultBase).map((k) => [k, MR.sources[k].name, MR.sources[k].defaultBase])].map(([k, l, d]) =>
           `<label class="set-col"><span>${l}</span><input type="url" data-srcurl="${k}" value="${esc((s.sourceUrls || {})[k] || '')}" placeholder="${d}"></label>`).join('')}
       </div>
 
