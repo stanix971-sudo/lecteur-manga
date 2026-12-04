@@ -5,7 +5,7 @@ const build = parseInt(process.env.BUILD_NUMBER || '1', 10);
 const javaDir = 'android/app/src/main/java/com/lecteurmanga/app';
 
 // 1. Code natif (plein écran immersif, écran allumé)
-for (const f of ['MainActivity.java', 'ImmersivePlugin.java']) {
+for (const f of ['MainActivity.java', 'ImmersivePlugin.java', 'TranslatorPlugin.java']) {
   fs.copyFileSync(`android-overrides/${f}`, `${javaDir}/${f}`);
 }
 
@@ -13,6 +13,12 @@ for (const f of ['MainActivity.java', 'ImmersivePlugin.java']) {
 const gradle = 'android/app/build.gradle';
 let g = fs.readFileSync(gradle, 'utf8');
 g = g.replace(/versionCode \d+/, `versionCode ${build}`).replace(/versionName "[^"]*"/, `versionName "1.0.${build}"`);
+// Traduction hors ligne (Google ML Kit)
+if (!g.includes('com.google.mlkit:translate')) {
+  g = g.replace(/dependencies\s*\{/, (m) => `${m}
+    implementation 'com.google.mlkit:text-recognition:16.0.1'
+    implementation 'com.google.mlkit:translate:17.0.3'`);
+}
 fs.writeFileSync(gradle, g);
 
 // 3. Permissions : on retire la localisation ajoutée par le plugin de tâche de fond

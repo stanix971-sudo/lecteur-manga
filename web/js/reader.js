@@ -454,7 +454,7 @@
     const n = S.pages.urls.length;
     S.stage.className = 'rd-stage wt-stage';
     S.stage.innerHTML = `<div class="wt" style="--gap:${s.pageGap}px">${Array.from({ length: n }, (_, i) =>
-      `<div class="wt-page" data-i="${i}"><img alt="Page ${i + 1}"><span class="wt-ph">${i + 1}</span></div>`).join('')}
+      `<div class="wt-page" data-i="${i}"><img alt="Page ${i + 1}"><span class="wt-ph">${i + 1}</span><div class="tr-layer"></div></div>`).join('')}
       <div class="wt-endwrap">${endCard()}</div></div>`;
     const wt = $('.wt', S.stage);
     wireEnd(wt);
@@ -463,7 +463,10 @@
 
     pagesEl.forEach((el) => {
       const img = $('img', el);
-      img.onload = () => el.classList.add('ok');
+      img.onload = () => {
+        el.classList.add('ok');
+        translateInto(+el.dataset.i, $('.tr-layer', el));
+      };
       img.onerror = () => el.classList.add('err');
       el.addEventListener('click', (e) => {
         if (el.classList.contains('err') || $('img', el).classList.contains('err')) {
@@ -570,13 +573,16 @@
   // ---------- Mode page par page ----------
   function buildPaged() {
     S.stage.className = 'rd-stage pg-stage';
-    S.stage.innerHTML = `<div class="pg-view"><img class="pg-img" alt=""><div class="pg-spin spinner"></div><div class="pg-err" hidden><p>Image indisponible</p><button class="btn">Réessayer</button></div><div class="pg-end" hidden></div></div>`;
+    S.stage.innerHTML = `<div class="pg-view"><div class="pg-wrap"><img class="pg-img" alt=""><div class="tr-layer"></div></div><div class="pg-spin spinner"></div><div class="pg-err" hidden><p>Image indisponible</p><button class="btn">Réessayer</button></div><div class="pg-end" hidden></div></div>`;
     const view = $('.pg-view', S.stage);
     const img = $('.pg-img', S.stage);
-    S.pg = { view, img };
+    const wrap = $('.pg-wrap', S.stage);
+    const layer = $('.tr-layer', S.stage);
+    S.pg = { view, img, wrap, layer };
     img.onload = () => {
       $('.pg-spin', S.stage).hidden = true;
       sizePaged();
+      translateInto(+img.dataset.i, layer);
     };
     $('.pg-err button', S.stage).onclick = (e) => { e.stopPropagation(); showPaged(S.page, true); };
     const onResize = () => sizePaged();
@@ -612,26 +618,27 @@
 
   function sizePaged() {
     if (!S || !S.pg) return;
-    const { view, img } = S.pg;
+    const { view, img, wrap } = S.pg;
     if (!img.naturalWidth) return;
     const W = view.clientWidth;
     const H = view.clientHeight;
     const fit = MR.settings.get().fit;
     const sc = fit === 'width' ? W / img.naturalWidth : fit === 'height' ? H / img.naturalHeight : Math.min(W / img.naturalWidth, H / img.naturalHeight);
-    img.style.width = Math.round(img.naturalWidth * sc * S.zoom) + 'px';
-    img.style.height = Math.round(img.naturalHeight * sc * S.zoom) + 'px';
+    wrap.style.width = Math.round(img.naturalWidth * sc * S.zoom) + 'px';
+    wrap.style.height = Math.round(img.naturalHeight * sc * S.zoom) + 'px';
   }
 
   function showPaged(i, force) {
     if (!S || !S.pg) return;
     const n = S.pages.urls.length;
-    const { view, img } = S.pg;
+    const { view, img, wrap, layer } = S.pg;
     const endEl = $('.pg-end', S.stage);
+    layer.innerHTML = '';
     S.zoom = 1;
     if (i >= n) {
       // Écran de fin
       S.page = n;
-      img.hidden = true;
+      wrap.hidden = true;
       $('.pg-spin', S.stage).hidden = true;
       $('.pg-err', S.stage).hidden = true;
       endEl.hidden = false;
@@ -641,7 +648,7 @@
       return;
     }
     endEl.hidden = true;
-    img.hidden = false;
+    wrap.hidden = false;
     $('.pg-err', S.stage).hidden = true;
     const changed = S.page !== i;
     S.page = i;
@@ -649,7 +656,8 @@
     updateIndicators();
     $('.pg-spin', S.stage).hidden = false;
     img.removeAttribute('src');
-    img.style.width = img.style.height = '';
+    img.dataset.i = i;
+    wrap.style.width = wrap.style.height = '';
     view.scrollTop = 0;
     view.scrollLeft = S.mode === 'rtl' ? view.scrollWidth : 0;
     if (force) S.imgs[i] = null;
@@ -666,6 +674,118 @@
     // Préchargement des pages suivantes
     for (let k = 1; k <= 4; k++) loadPage(i + k).catch(() => {});
     if (i === n - 1) saveProgress(true);
+  }
+
+  // ---------- Traduction automatique ----------
+  const trCache = new Map(); // url de la page -> promesse des blocs traduits
+  let trChain = Promise.resolve();
+  let trReady = null;
+
+  function translateActive() {
+    return !!(S && MR.settings.get().translate && MR.native.canTranslate() && S.chapter.lang !== 'fr');
+  }
+
+  function blobToBase64(blob) {
+    return new Promise((res, rej) => {
+      const fr = new FileReader();
+      fr.onload = () => res(String(fr.result).split(',')[1] || '');
+      fr.onerror = () => rej(fr.error);
+      fr.readAsDataURL(blob);
+    });
+  }
+
+  function ensureModel() {
+    if (!trReady) {
+      const t = setTimeout(() => MR.toast('Préparation de la traduction (téléchargement d’environ 30 Mo la première fois)…', 6000), 800);
+      trReady = MR.native.prepareTranslation('en', 'fr')
+        .finally(() => clearTimeout(t))
+        .catch((e) => {
+          trReady = null;
+          throw e;
+        });
+    }
+    return trReady;
+  }
+
+  function translationFor(i) {
+    const url = S.pages.urls[i];
+    if (trCache.has(url)) return trCache.get(url);
+    const st = S;
+    const job = trChain.then(async () => {
+      await ensureModel();
+      const objUrl = await loadPage(i);
+      if (!objUrl) return { blocks: [] };
+      const blob = await (await fetch(objUrl)).blob();
+      return MR.native.translateImage(await blobToBase64(blob), 'en', 'fr');
+    });
+    trChain = job.catch(() => {});
+    trCache.set(url, job);
+    job.catch((e) => {
+      trCache.delete(url);
+      if (S === st && !st.trErrorShown) {
+        st.trErrorShown = true;
+        MR.toast('Traduction impossible : ' + ((e && e.message) || 'erreur'));
+      }
+    });
+    return job;
+  }
+
+  async function translateInto(i, layer) {
+    if (!layer) return;
+    layer.innerHTML = '';
+    if (!translateActive() || isNaN(i)) return;
+    layer.classList.add('busy');
+    let res;
+    try {
+      res = await translationFor(i);
+    } catch (e) {
+      layer.classList.remove('busy');
+      return;
+    }
+    layer.classList.remove('busy');
+    if (!translateActive() || !layer.isConnected) return;
+    if (layer.closest('.pg-wrap') && +S.pg.img.dataset.i !== i) return;
+    layer.innerHTML = (res.blocks || []).map((b) => {
+      const padX = 0.012;
+      const padY = 0.006;
+      const x = Math.max(0, b.x - padX);
+      const y = Math.max(0, b.y - padY);
+      const w = Math.min(1 - x, b.w + padX * 2);
+      const h = Math.min(1 - y, b.h + padY * 2);
+      return `<div class="tr-box" style="left:${x * 100}%;top:${y * 100}%;width:${w * 100}%;height:${h * 100}%"><span>${esc(b.translated)}</span></div>`;
+    }).join('');
+    requestAnimationFrame(() => fitBoxes(layer));
+  }
+
+  // Ajuste la taille du texte pour qu'il tienne dans chaque bulle (en % de la largeur de la page).
+  function fitBoxes(layer) {
+    const lw = layer.clientWidth;
+    if (!lw) return;
+    for (const box of layer.querySelectorAll('.tr-box')) {
+      let lo = 4;
+      let hi = Math.max(6, Math.min(48, box.clientHeight));
+      for (let k = 0; k < 7; k++) {
+        const mid = (lo + hi) / 2;
+        box.style.fontSize = mid + 'px';
+        if (box.scrollHeight <= box.clientHeight + 1 && box.scrollWidth <= box.clientWidth + 1) lo = mid;
+        else hi = mid;
+      }
+      box.style.fontSize = (lo / lw) * 100 + 'cqw';
+    }
+  }
+
+  function refreshTranslations() {
+    if (!S) return;
+    $$('.tr-layer', root).forEach((l) => (l.innerHTML = ''));
+    if (!translateActive()) return;
+    if (S.mode === 'webtoon') {
+      $$('.wt-page.ok', S.stage).forEach((el) => {
+        const i = +el.dataset.i;
+        if (Math.abs(i - S.page) <= 4) translateInto(i, $('.tr-layer', el));
+      });
+    } else if (S.pg && S.pg.img.src) {
+      translateInto(+S.pg.img.dataset.i, S.pg.layer);
+    }
   }
 
   // ---------- Réglages du lecteur ----------
@@ -689,6 +809,7 @@
       ${tog('showPageNum', 'Numéro de page')}
       ${tog('keepAwake', "Garder l'écran allumé")}
       ${tog('dataSaver', 'Économie de données')}
+      ${MR.native.canTranslate() ? tog('translate', 'Traduction automatique (anglais → français)') : ''}
       <button class="btn block" id="rd-ext">Ouvrir ce chapitre sur ${esc(S.source.name)}</button>
     </div>`;
     const close = () => el.remove();
@@ -716,6 +837,10 @@
       await MR.settings.set({ [name]: t.checked });
       if (name === 'showPageNum') $('.rd-pnum', root).hidden = !t.checked;
       if (name === 'keepAwake') MR.native.keepAwake(t.checked);
+      if (name === 'translate') {
+        refreshTranslations();
+        if (t.checked && S.chapter.lang === 'fr') MR.toast('Ce chapitre est déjà en français.');
+      }
       if (name === 'dataSaver') {
         close();
         const r = MR.route();

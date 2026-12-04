@@ -321,26 +321,70 @@
     };
   }
 
-  const exploreState = { source: localStorage.getItem('exploreSource') || 'mangadex', q: '', type: '', kind: 'popular', items: [], total: 0, scroll: 0 };
+  // Pseudo-source « Toutes » : nouveautés mélangées et recherche sur tous les sites.
+  const ALL = {
+    id: 'all',
+    name: 'Toutes',
+    hasTypes: false,
+    kinds: [['latest', 'Nouveautés'], ['popular', 'Populaires']],
+  };
+  function interleave(lists) {
+    const out = [];
+    const max = Math.max(0, ...lists.map((l) => l.length));
+    for (let i = 0; i < max; i++) for (const l of lists) if (l[i]) out.push(l[i]);
+    return out;
+  }
+
+  const exploreState = { source: localStorage.getItem('exploreSource') || 'all', q: '', type: '', kind: 'latest', items: [], groups: null, total: 0, scroll: 0 };
   async function viewExplore() {
     setTop('Explorer');
     const st = exploreState;
-    if (!MR.sources[st.source]) st.source = 'mangadex';
-    const so = getSrc(st.source);
+    if (st.source !== 'all' && !MR.sources[st.source]) st.source = 'all';
+    const isAll = st.source === 'all';
+    const so = isAll ? ALL : getSrc(st.source);
     if (!so.kinds.some(([k]) => k === st.kind)) st.kind = so.kinds[0][0];
+    const srcIds = SOURCE_ORDER.filter((k) => MR.sources[k]);
     view.innerHTML = `${browserBanner()}
-      <div class="chips" id="sources">${SOURCE_ORDER.filter((k) => MR.sources[k]).map((k) => `<button class="chip ${st.source === k ? 'on' : ''}" data-k="${k}">${esc(MR.sources[k].name)}${MR.sources[k].langs ? ' ' + MR.sources[k].langs.map(flag).join('') : ''}</button>`).join('')}</div>
-      <div class="search"><input id="q" type="search" placeholder="Rechercher sur ${esc(so.name)}…" value="${esc(st.q)}" enterkeyhint="search" autocomplete="off"></div>
+      <div class="chips" id="sources"><button class="chip ${isAll ? 'on' : ''}" data-k="all">Toutes</button>${srcIds.map((k) => `<button class="chip ${st.source === k ? 'on' : ''}" data-k="${k}">${esc(MR.sources[k].name)}${MR.sources[k].langs ? ' ' + MR.sources[k].langs.map(flag).join('') : ''}</button>`).join('')}</div>
+      <div class="search"><input id="q" type="search" placeholder="${isAll ? 'Rechercher sur toutes les sources…' : 'Rechercher sur ' + esc(so.name) + '…'}" value="${esc(st.q)}" enterkeyhint="search" autocomplete="off"></div>
       ${so.hasTypes ? `<div class="chips" id="types">${[['', 'Tous'], ['manga', 'Manga'], ['manhwa', 'Manhwa'], ['manhua', 'Manhua']].map(([k, l]) => `<button class="chip ${st.type === k ? 'on' : ''}" data-k="${k}">${l}</button>`).join('')}</div>` : ''}
       <div class="chips" id="kinds" ${st.q ? 'hidden' : ''}>${so.kinds.map(([k, l]) => `<button class="chip ${st.kind === k ? 'on' : ''}" data-k="${k}">${l}</button>`).join('')}</div>
       <div id="results"></div>`;
     const results = $('#results');
     let reqId = 0;
 
+    async function loadAll() {
+      const my = ++reqId;
+      st.items = [];
+      st.groups = null;
+      results.innerHTML = '<div class="spinner"></div>';
+      const settled = await Promise.allSettled(srcIds.map((k) => {
+        const s2 = MR.sources[k];
+        if (st.q) return s2.search(st.q, { offset: 0 });
+        const kind = s2.kinds.some(([x]) => x === st.kind) ? st.kind : s2.kinds[0][0];
+        return s2.list(kind, { offset: 0 });
+      }));
+      if (my !== reqId) return;
+      const lists = settled.map((r) => (r.status === 'fulfilled' ? r.value.items.slice(0, 30) : []));
+      lists.flat().forEach(MR.cacheManga);
+      const failed = srcIds.filter((k, i) => settled[i].status !== 'fulfilled').map((k) => MR.sources[k].name);
+      if (st.q) st.groups = srcIds.map((k, i) => ({ id: k, items: lists[i], failed: settled[i].status !== 'fulfilled' }));
+      else st.items = interleave(lists);
+      st.failed = failed;
+      if (!lists.flat().length && settled.every((r) => r.status !== 'fulfilled')) {
+        results.innerHTML = '';
+        results.appendChild(errorBox(settled[0].reason, () => loadAll()));
+        return;
+      }
+      render();
+    }
+
     async function load(reset) {
+      if (isAll) return loadAll();
       const my = ++reqId;
       if (reset) {
         st.items = [];
+        st.groups = null;
         st.total = 0;
         results.innerHTML = '<div class="spinner"></div>';
       }
@@ -358,10 +402,19 @@
         results.appendChild(errorBox(e, () => load(true)));
       }
     }
+    const badge = (m) => (isAll ? `<span class="src-badge">${esc(getSrc(m.source).name)}</span>` : '');
     function render() {
-      results.innerHTML = st.items.length
-        ? `<div class="grid">${st.items.map((m) => card(m)).join('')}</div>${st.items.length < Math.min(st.total, 9900) ? '<button class="btn block" id="more">Charger plus</button>' : ''}`
-        : '<div class="empty"><p>Aucun résultat.</p></div>';
+      const warn = isAll && st.failed && st.failed.length ? `<p class="muted small">Indisponible pour l'instant : ${esc(st.failed.join(', '))}</p>` : '';
+      if (st.groups) {
+        const gs = st.groups.filter((g2) => g2.items.length);
+        results.innerHTML = warn + (gs.length
+          ? gs.map((g2) => `<h2 class="sec">${esc(MR.sources[g2.id].name)} <span class="muted">${g2.items.length}</span></h2><div class="grid">${g2.items.map((m) => card(m)).join('')}</div>`).join('')
+          : '<div class="empty"><p>Aucun résultat.</p></div>');
+      } else {
+        results.innerHTML = warn + (st.items.length
+          ? `<div class="grid">${st.items.map((m) => card(m, badge(m))).join('')}</div>${!isAll && st.items.length < Math.min(st.total, 9900) ? '<button class="btn block" id="more">Charger plus</button>' : ''}`
+          : '<div class="empty"><p>Aucun résultat.</p></div>');
+      }
       hydrate(results);
       const more = $('#more');
       if (more) more.onclick = () => { more.disabled = true; more.textContent = 'Chargement…'; load(false); };
@@ -383,12 +436,13 @@
       st.source = b.dataset.k;
       localStorage.setItem('exploreSource', st.source);
       st.items = [];
+      st.groups = null;
       st.type = '';
       viewExplore();
     }));
     $$('#kinds .chip').forEach((b) => (b.onclick = () => { st.kind = b.dataset.k; $$('#kinds .chip').forEach((x) => x.classList.toggle('on', x === b)); load(true); }));
 
-    if (st.items.length) {
+    if (st.items.length || st.groups) {
       render();
       requestAnimationFrame(() => (view.scrollTop = st.scroll));
     } else load(true);
@@ -440,6 +494,13 @@
         ${tog('keepAwake', "Garder l'écran allumé")}
         ${tog('showPageNum', 'Afficher le numéro de page')}
         ${tog('dataSaver', 'Économie de données', 'Images compressées, plus légères')}
+      </div>
+
+      <h2 class="sec">Traduction</h2>
+      <div class="card-box">
+        ${MR.native.canTranslate()
+          ? tog('translate', 'Traduction automatique', "Traduit en français le texte des bulles des chapitres en anglais, directement sur le téléphone. Le premier usage télécharge environ 30 Mo.")
+          : `<p class="muted small">La traduction automatique est disponible dans l'application Android (version 1.0.6 ou plus récente).</p>`}
       </div>
 
       <h2 class="sec">Contenu</h2>

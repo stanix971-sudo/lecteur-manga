@@ -53,6 +53,7 @@
     notifications: true,
     proxy: '',
     sourceUrls: {},
+    translate: false,
   };
   let settingsCache = null;
   MR.settings = {

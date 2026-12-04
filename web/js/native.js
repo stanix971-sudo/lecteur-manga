@@ -109,6 +109,17 @@
       } catch (e) { return []; }
     },
 
+    // Traduction hors ligne des pages (Google ML Kit, app Android uniquement)
+    canTranslate() {
+      return !!P('Translator');
+    },
+    async prepareTranslation(from, to) {
+      return P('Translator').prepare({ from, to });
+    },
+    async translateImage(base64, from, to) {
+      return P('Translator').translateImage({ image: base64, from, to });
+    },
+
     async requestNotifications() {
       const br = P('BackgroundRunner');
       if (br) {
