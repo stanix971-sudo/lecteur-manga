@@ -21,7 +21,7 @@ if (!g.includes('com.google.mlkit:translate')) {
     implementation 'com.google.mlkit:translate:17.0.3'`);
 }
 // APK plus léger : uniquement les processeurs des téléphones Android (ARM)
-if (!g.includes('abiFilters')) {
+if (!g.includes('abiFilters') && !process.env.E2E) {
   g = g.replace(/defaultConfig\s*\{/, (m) => `${m}
         ndk { abiFilters 'arm64-v8a', 'armeabi-v7a' }`);
 }
