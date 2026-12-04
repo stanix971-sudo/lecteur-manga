@@ -120,10 +120,27 @@ for (const mode of target ? ['webtoon', 'rtl'] : []) {
       if (await page.evaluate(() => document.querySelectorAll('.tr-box').length)) break;
       await page.waitForTimeout(5000);
     }
+    // Diagnostic : état du calque et analyse directe de l'image affichée
+    const diag = await page.evaluate(async () => {
+      const l = document.querySelector('.pg-wrap .tr-layer');
+      const img = document.querySelector('.pg-img');
+      const out = { layer: l ? { busy: l.classList.contains('busy'), skipped: !!l.dataset.skipped, html: l.innerHTML.length } : null };
+      if (img && img.src) {
+        try {
+          const blob = await (await fetch(img.src)).blob();
+          out.img = `${img.naturalWidth}x${img.naturalHeight} ${blob.type} ${Math.round(blob.size / 1024)}Ko`;
+          const b64 = await new Promise((res) => { const fr = new FileReader(); fr.onload = () => res(String(fr.result).split(',')[1]); fr.readAsDataURL(blob); });
+          const r = await MR.native.translateImage(b64, 'en', 'fr');
+          out.direct = (r.blocks || []).length + ' blocs : ' + (r.blocks || []).slice(0, 2).map((b) => b.translated).join(' | ');
+        } catch (e) { out.direct = 'erreur ' + (e.message || e); }
+      }
+      return out;
+    }).catch((e) => ({ err: e.message }));
+    log('diagnostic', mode, JSON.stringify(diag));
     const state = await page.evaluate(() => ({ boxes: document.querySelectorAll('.tr-box').length, page: document.querySelector('.rd-pnum') && document.querySelector('.rd-pnum').textContent, sample: Array.from(document.querySelectorAll('.tr-box')).slice(0, 3).map((b) => b.textContent) }));
     await device.screenshot({ path: `e2e-out/lecture-${mode}.png` });
     state.boxes ? ok(`Lecture + traduction (${mode})`, `${state.boxes} bulles traduites, page ${state.page} : ${state.sample.join(' | ')}`)
-      : ko(`Lecture + traduction (${mode})`, `aucune bulle traduite, page ${state.page}`);
+      : ko(`Lecture + traduction (${mode})`, `aucune bulle traduite, page ${state.page} ${JSON.stringify(diag)}`);
   } catch (e) {
     ko(`Lecture + traduction (${mode})`, 'application plantée ou déconnectée : ' + String(e.message || e).slice(0, 200));
     try { page = await connect(); } catch (e2) { log('reconnexion impossible', e2.message); break; }
