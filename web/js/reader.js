@@ -273,6 +273,13 @@
     S.page = i;
     updateIndicators();
     saveProgress();
+    // En défilement : relance la traduction des pages proches qui avaient été sautées.
+    if (S.mode === 'webtoon' && translateActive()) {
+      $$('.wt-page.ok .tr-layer[data-skipped]', S.stage).forEach((l) => {
+        const k = +l.parentElement.dataset.i;
+        if (Math.abs(k - i) <= 2) translateInto(k, l);
+      });
+    }
   }
 
   async function setMode(mode) {
@@ -732,11 +739,15 @@
     }
   }
 
+  const SKIP = new Error('skip');
+
   function translationFor(i) {
     const url = S.pages.urls[i];
     if (trCache.has(url)) return trCache.get(url);
     const st = S;
     const job = trChain.then(async () => {
+      // Page dépassée entre-temps : on la saute pour traduire d'abord celle qu'on regarde.
+      if (S !== st || Math.abs(i - S.page) > (S.mode === 'webtoon' ? 3 : 1)) throw SKIP;
       await ensureModel();
       const objUrl = await loadPage(i);
       if (!objUrl) return { blocks: [] };
@@ -747,6 +758,7 @@
     trCache.set(url, job);
     job.catch((e) => {
       trCache.delete(url);
+      if (e === SKIP) return;
       if (S === st && !st.trErrorShown) {
         st.trErrorShown = true;
         MR.toast('Traduction impossible : ' + ((e && e.message) || 'erreur'));
@@ -765,9 +777,11 @@
       res = await translationFor(i);
     } catch (e) {
       layer.classList.remove('busy');
+      if (e === SKIP) layer.dataset.skipped = '1';
       return;
     }
     layer.classList.remove('busy');
+    delete layer.dataset.skipped;
     if (!translateActive() || !layer.isConnected) return;
     if (layer.closest('.pg-wrap') && +S.pg.img.dataset.i !== i) return;
     layer.innerHTML = (res.blocks || []).map((b) => {

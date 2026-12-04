@@ -115,6 +115,11 @@ for (const mode of target ? ['webtoon', 'rtl'] : []) {
         await new Promise((r) => setTimeout(r, 4000));
       }
     }, mode);
+    // La page affichée doit être traduite à son tour (quelques secondes sur l'émulateur)
+    for (let i = 0; i < 12; i++) {
+      if (await page.evaluate(() => document.querySelectorAll('.tr-box').length)) break;
+      await page.waitForTimeout(5000);
+    }
     const state = await page.evaluate(() => ({ boxes: document.querySelectorAll('.tr-box').length, page: document.querySelector('.rd-pnum') && document.querySelector('.rd-pnum').textContent, sample: Array.from(document.querySelectorAll('.tr-box')).slice(0, 3).map((b) => b.textContent) }));
     await device.screenshot({ path: `e2e-out/lecture-${mode}.png` });
     state.boxes ? ok(`Lecture + traduction (${mode})`, `${state.boxes} bulles traduites, page ${state.page} : ${state.sample.join(' | ')}`)
