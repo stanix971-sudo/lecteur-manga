@@ -98,9 +98,9 @@ for (const mode of target ? ['webtoon', 'rtl'] : []) {
     await page.evaluate(async ({ t, mode }) => {
       await MR.settings.set({ translate: true });
       await MR.kv.set('prefs:' + MR.key(t.s, t.mangaId), { mode });
-      await MR.kv.del('prog:' + MR.key(t.s, t.mangaId)); // toujours depuis la 1re page (qui contient du texte)
       location.hash = '#/';
-      await new Promise((r) => setTimeout(r, 500));
+      await new Promise((r) => setTimeout(r, 1500));
+      await MR.kv.del('prog:' + MR.key(t.s, t.mangaId)); // toujours depuis la 1re page (qui contient du texte)
       location.hash = MR.link.read(MR.key(t.s, t.mangaId), t.chapterId);
     }, { t: target, mode });
     let boxes = 0;

@@ -88,11 +88,15 @@
   }
   MR.hydrate = hydrate;
 
+  // Chaque nouvel écran incrémente ce compteur : un écran plus lent qui finit après coup ne doit rien écraser.
+  let viewGen = 0;
   function setTop(title, actions = '', back = false) {
+    viewGen++;
     topbar.innerHTML = `
       ${back ? '<button class="icon-btn" id="tb-back" aria-label="Retour"><svg viewBox="0 0 24 24"><path d="M15.4 5.4 14 4l-8 8 8 8 1.4-1.4L8.8 12z"/></svg></button>' : ''}
       <h1>${esc(title)}</h1><div class="tb-actions">${actions}</div>`;
     if (back) $('#tb-back').onclick = () => (history.length > 1 ? history.back() : (location.hash = '#/'));
+    return viewGen;
   }
 
   const ICON = {
@@ -252,8 +256,9 @@
 
   let libSort = localStorage.getItem('libSort') || 'recent';
   async function viewLibrary() {
-    setTop('Bibliothèque', `<button class="icon-btn" id="btn-sort" aria-label="Trier">${ICON.sort}</button><button class="icon-btn" id="btn-check" aria-label="Vérifier">${ICON.refresh}</button>`);
+    const g = setTop('Bibliothèque', `<button class="icon-btn" id="btn-sort" aria-label="Trier">${ICON.sort}</button><button class="icon-btn" id="btn-check" aria-label="Vérifier">${ICON.refresh}</button>`);
     const [lib, hist] = await Promise.all([MR.library.all(), MR.history.all()]);
+    if (g !== viewGen) return;
     let items = Object.values(lib);
     const sorters = {
       recent: (a, b) => (b.lastReadAt || b.addedAt) - (a.lastReadAt || a.addedAt),
@@ -289,10 +294,12 @@
   }
 
   async function viewUpdates() {
-    setTop('Nouveautés', `<button class="icon-btn" id="btn-check" aria-label="Vérifier">${ICON.refresh}</button>`);
+    const g = setTop('Nouveautés', `<button class="icon-btn" id="btn-check" aria-label="Vérifier">${ICON.refresh}</button>`);
     const ups = await MR.updates.all();
+    if (g !== viewGen) return;
     if (!ups.length) {
       const lib = await MR.library.all();
+      if (g !== viewGen) return;
       view.innerHTML = `${browserBanner()}<div class="empty"><p>Aucun nouveau chapitre pour l'instant.</p><p class="muted">${Object.keys(lib).length ? "L'app vérifie automatiquement les séries que tu suis." : 'Suis des séries pour recevoir les nouveaux chapitres ici.'}</p></div>`;
     } else {
       const groups = {};
@@ -449,8 +456,9 @@
   }
 
   async function viewHistory() {
-    setTop('Historique');
+    const g = setTop('Historique');
     const hist = await MR.history.all();
+    if (g !== viewGen) return;
     view.innerHTML = hist.length
       ? `<div class="list">${hist.map((h) => `<div class="item">
           <a class="item-link" href="${MR.link.read(h.key, h.chapterId)}">
@@ -465,7 +473,7 @@
   }
 
   async function viewSettings() {
-    setTop('Réglages');
+    const g = setTop('Réglages');
     const s = await MR.settings.load();
     const LANGS = ['fr', 'en', 'es', 'es-la', 'pt-br', 'it', 'de'];
     const sel = (name, opts, cur) =>
@@ -473,6 +481,7 @@
     const tog = (name, label, sub = '') =>
       `<label class="set-row"><span>${label}${sub ? `<small>${sub}</small>` : ''}</span><input type="checkbox" class="switch" data-set="${name}" ${s[name] ? 'checked' : ''}></label>`;
     const info = await MR.native.appInfo();
+    if (g !== viewGen) return;
     view.innerHTML = `
       <h2 class="sec">Langues des chapitres</h2>
       <div class="card-box"><p class="muted small">Dans l'ordre de préférence : la première langue cochée est prioritaire.</p>
@@ -611,24 +620,27 @@
   // ---------- Fiche série ----------
   async function viewManga(srcId, id) {
     const key = MR.key(srcId, id);
-    setTop('', `<button class="icon-btn" id="btn-web" aria-label="Ouvrir sur le site">${ICON.web}</button>`, true);
+    const g = setTop('', `<button class="icon-btn" id="btn-web" aria-label="Ouvrir sur le site">${ICON.web}</button>`, true);
     const cached = mangaCache.get(key) || (await MR.library.get(key));
+    if (g !== viewGen) return;
     view.innerHTML = '<div class="spinner"></div>';
     if (cached) renderHead(cached, null);
     let m;
     try {
       m = await getManga(srcId, id);
     } catch (e) {
+      if (g !== viewGen) return;
       view.innerHTML = '';
       view.appendChild(errorBox(e, () => viewManga(srcId, id)));
       return;
     }
-    if (route().id !== id) return;
+    if (g !== viewGen || route().id !== id) return;
     // Met à jour la bibliothèque et efface le badge « nouveau ».
     if (await MR.library.has(key)) {
       await MR.library.update(key, { title: m.title, cover: m.cover, origLang: m.origLang, newCount: 0 });
       refreshDot();
     }
+    if (g !== viewGen) return;
     renderHead(m, true);
     $('#btn-web').onclick = () => m.url && MR.native.openExternal(m.url);
     loadChapters(m);
