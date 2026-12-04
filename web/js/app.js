@@ -264,6 +264,7 @@
     items.sort(sorters[libSort] || sorters.recent);
     const cont = hist.slice(0, 12);
     view.innerHTML = `${browserBanner()}
+      ${MR.apkUpdate ? `<div class="banner"><strong>Mise à jour de l'app disponible (${esc(MR.apkUpdate.latest)})</strong><p>Installe-la pour profiter des dernières nouveautés.</p><button class="btn primary" id="btn-apk-upd">Mettre à jour</button></div>` : ''}
       ${cont.length ? `<section><h2 class="sec">Reprendre la lecture</h2><div class="hscroll">
         ${cont.map((h) => `<a class="resume" href="${MR.link.read(h.key, h.chapterId)}">
           <div class="cover"><img data-src="${esc(h.cover)}" data-key="${esc(h.key)}" alt=""></div>
@@ -274,6 +275,8 @@
         : `<div class="empty"><p>Ta bibliothèque est vide.</p><p class="muted">Va dans <b>Explorer</b>, ouvre une série et appuie sur <b>Suivre</b> pour être prévenu des nouveaux chapitres.</p><a class="btn primary" href="#/explorer">Explorer</a></div>`}
       </section>`;
     hydrate();
+    const upd = $('#btn-apk-upd');
+    if (upd) upd.onclick = () => showApkUpdate(MR.apkUpdate);
     $('#btn-check').onclick = async (e) => {
       e.currentTarget.classList.add('spin');
       await checkNewChapters({ manual: true });
@@ -718,21 +721,22 @@
     document.body.appendChild(el);
     MR.closeTop = close;
   }
-  function modal(html) {
+  function modal(html, closeLabel = 'Fermer') {
     const el = document.createElement('div');
     el.className = 'sheet-wrap';
-    el.innerHTML = `<div class="sheet modal">${html}<button class="btn block" data-close>Fermer</button></div>`;
+    el.innerHTML = `<div class="sheet modal">${html}<button class="btn block" data-close>${closeLabel}</button></div>`;
     el.onclick = (e) => { if (e.target === el || e.target.hasAttribute('data-close')) el.remove(); };
     document.body.appendChild(el);
   }
   MR.sheet = sheet;
 
   function showApkUpdate(u) {
-    modal(`<h3>Nouvelle version de l'app : ${esc(u.latest)}</h3>
-      <p class="muted small">Le contenu de l'app se met à jour tout seul. Cette version apporte des changements à l'application elle-même : télécharge l'APK puis ouvre-le pour l'installer par-dessus (tes données sont conservées).</p>
-      <button class="btn primary block" id="apk-dl">Télécharger la mise à jour</button>`);
+    modal(`<h3>Mise à jour disponible : ${esc(u.latest)}</h3>
+      <p class="muted small">Tu as la version ${esc(u.current)}. Touche « Mettre à jour » : l'APK se télécharge, ouvre-le puis touche <b>Mettre à jour</b>. Tes séries et ta progression sont conservées.</p>
+      <button class="btn primary block" id="apk-dl">Mettre à jour</button>`, 'Plus tard');
     $('#apk-dl').onclick = () => MR.native.openExternal(u.url);
   }
+  MR.showApkUpdate = showApkUpdate;
 
   // ---------- Routeur ----------
   function route() {
@@ -818,13 +822,30 @@
       });
       MR.native.syncBackground();
     }
-    // Mise à jour de l'APK (une fois par jour)
+    // Mise à jour de l'APK : vérifiée à chaque ouverture de l'app.
     if (MR.net.native) {
-      const lastApk = (await MR.kv.get('lastApkCheck')) || 0;
-      if (Date.now() - lastApk > 20 * 3600 * 1000) {
-        MR.kv.set('lastApkCheck', Date.now());
-        MR.native.checkApkUpdate().then((u) => { if (u && u.available) showApkUpdate(u); }).catch(() => {});
+      checkApk();
+      MR.native.onResume(() => checkApk());
+    }
+  }
+
+  let apkChecking = false;
+  let lastApkCheck = 0;
+  let apkShownThisSession = '';
+  async function checkApk() {
+    if (apkChecking || Date.now() - lastApkCheck < 5 * 60 * 1000) return;
+    apkChecking = true;
+    lastApkCheck = Date.now();
+    try {
+      const u = await MR.native.checkApkUpdate();
+      MR.apkUpdate = u && u.available ? u : null;
+      if (MR.apkUpdate && apkShownThisSession !== u.latest && !MR.reader.isOpen()) {
+        apkShownThisSession = u.latest;
+        showApkUpdate(u);
       }
+      if (route().name === 'library') viewLibrary();
+    } catch (e) { /* hors ligne */ } finally {
+      apkChecking = false;
     }
   }
   start();
