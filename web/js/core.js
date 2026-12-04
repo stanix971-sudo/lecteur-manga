@@ -54,6 +54,7 @@
     proxy: '',
     sourceUrls: {},
     translate: false,
+    autoUpdate: true,
   };
   let settingsCache = null;
   MR.settings = {

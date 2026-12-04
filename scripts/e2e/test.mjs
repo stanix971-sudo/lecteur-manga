@@ -278,6 +278,18 @@ await step('Réglages : bouton Télécharger le modèle de traduction', async ()
   if (!/^Prêt/.test(t)) throw new Error(t);
   return t;
 }, 620000);
+await step('Mise à jour : téléchargement par l’app', async () => {
+  const r = await page.evaluate(async () => {
+    if (!MR.native.hasUpdater()) throw new Error('module de mise à jour absent');
+    const u = await MR.native.checkApkUpdate();
+    let last = null;
+    const d = await MR.native.downloadUpdate(u.url, u.latestBuild, (p) => (last = p));
+    const st = await MR.native.updaterStatus(u.latestBuild);
+    return { latest: u.latest, ready: d.ready && st.ready, size: d.size, progress: !!last };
+  });
+  if (!r.ready) throw new Error(JSON.stringify(r));
+  return `${r.latest} téléchargée (${Math.round(r.size / 1048576)} Mo), progression ${r.progress ? 'reçue' : 'absente'}`;
+}, 300000);
 pageErrors.length ? ko('Aucune erreur JavaScript', [...new Set(pageErrors)].slice(0, 5).join(' | ')) : ok('Aucune erreur JavaScript');
 
 await device.close();

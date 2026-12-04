@@ -528,6 +528,7 @@
       <h2 class="sec">Application</h2>
       <div class="card-box">
         ${info ? `<div class="set-row"><span>Version installée</span><span class="muted">${esc(info.version)} (${esc(info.build)})</span></div>
+          ${MR.native.hasUpdater() ? tog('autoUpdate', 'Mises à jour automatiques', "Télécharge seule la nouvelle version, puis propose de l'installer en un geste") : ''}
           <button class="btn block" id="btn-apk">Rechercher une mise à jour de l'app</button>`
           : `<a class="btn block primary" href="${MR.native.apkUrl}">Télécharger l'application Android (APK)</a>
           <label class="set-col"><span>Proxy (navigateur uniquement, avancé)<small>Ex. https://mon-proxy.exemple/?url={url}</small></span><input type="url" data-set="proxy" value="${esc(s.proxy)}" placeholder="Aucun"></label>`}
@@ -819,13 +820,56 @@
   }
   MR.sheet = sheet;
 
-  function showApkUpdate(u) {
+  // Téléchargement de la mise à jour par l'app elle-même (une seule fois à la fois).
+  let apkDownload = null;
+  function downloadApk(u, onProgress) {
+    if (!apkDownload) {
+      apkDownload = MR.native.downloadUpdate(u.url, u.latestBuild, (p) => {
+        MR.apkProgress = p;
+        if (MR.onApkProgress) MR.onApkProgress(p);
+      }).finally(() => { apkDownload = null; });
+    }
+    MR.onApkProgress = onProgress || null;
+    return apkDownload;
+  }
+
+  function showApkUpdate(u, ready) {
+    if (MR.native.hasUpdater()) return showApkInstall(u, ready);
     modal(`<h3>Mise à jour disponible : ${esc(u.latest)}</h3>
       <p class="muted small">Tu as la version ${esc(u.current)}. Touche « Mettre à jour » : l'APK se télécharge, ouvre-le puis touche <b>Mettre à jour</b>. Tes séries et ta progression sont conservées.</p>
       <button class="btn primary block" id="apk-dl">Mettre à jour</button>`, 'Plus tard');
     $('#apk-dl').onclick = () => MR.native.openExternal(u.url);
   }
   MR.showApkUpdate = showApkUpdate;
+
+  function showApkInstall(u, ready) {
+    modal(`<h3>${ready ? 'Mise à jour prête' : 'Mise à jour disponible'} : ${esc(u.latest)}</h3>
+      <p class="muted small" id="apk-msg">${ready ? 'Touche « Installer », puis confirme. Tes séries et ta progression sont conservées.' : `Tu as la version ${esc(u.current)}. L'app télécharge la mise à jour elle-même, puis tu l'installes en un geste.`}</p>
+      <button class="btn primary block" id="apk-go">${ready ? 'Installer' : 'Télécharger et installer'}</button>`, 'Plus tard');
+    const btn = $('#apk-go');
+    const msg = $('#apk-msg');
+    btn.onclick = async () => {
+      btn.disabled = true;
+      try {
+        const st = await MR.native.updaterStatus(u.latestBuild);
+        if (!st.ready) {
+          btn.textContent = 'Téléchargement…';
+          await downloadApk(u, (p) => {
+            if (p.total > 0 && btn.isConnected) btn.textContent = `Téléchargement… ${Math.round((p.received / p.total) * 100)} %`;
+          });
+        }
+        const r = await MR.native.installUpdate(u.latestBuild);
+        if (r && r.needsPermission) {
+          msg.textContent = "Première fois seulement : autorise « Lecteur Manga » à installer des applis, reviens ici puis touche « Installer ».";
+        }
+        btn.textContent = 'Installer';
+      } catch (e) {
+        msg.textContent = (e && e.message) || 'Mise à jour impossible.';
+        btn.textContent = 'Réessayer';
+      }
+      btn.disabled = false;
+    };
+  }
 
   // ---------- Routeur ----------
   function route() {
@@ -928,9 +972,18 @@
     try {
       const u = await MR.native.checkApkUpdate();
       MR.apkUpdate = u && u.available ? u : null;
-      if (MR.apkUpdate && apkShownThisSession !== u.latest && !MR.reader.isOpen()) {
-        apkShownThisSession = u.latest;
-        showApkUpdate(u);
+      if (MR.apkUpdate && apkShownThisSession !== u.latest) {
+        let ready = false;
+        if (MR.native.hasUpdater() && MR.settings.get().autoUpdate) {
+          // Téléchargement silencieux, puis proposition d'installer.
+          try {
+            ready = !!(await downloadApk(u)).ready;
+          } catch (e) { ready = false; }
+        }
+        if (!MR.reader.isOpen()) {
+          apkShownThisSession = u.latest;
+          showApkUpdate(u, ready);
+        }
       }
       if (route().name === 'library') viewLibrary();
     } catch (e) { /* hors ligne */ } finally {

@@ -5,7 +5,7 @@ const build = parseInt(process.env.BUILD_NUMBER || '1', 10);
 const javaDir = 'android/app/src/main/java/com/lecteurmanga/app';
 
 // 1. Code natif (plein écran immersif, écran allumé)
-for (const f of ['MainActivity.java', 'ImmersivePlugin.java', 'TranslatorPlugin.java']) {
+for (const f of ['MainActivity.java', 'ImmersivePlugin.java', 'TranslatorPlugin.java', 'UpdaterPlugin.java']) {
   fs.copyFileSync(`android-overrides/${f}`, `${javaDir}/${f}`);
 }
 
@@ -40,6 +40,10 @@ const remove = ['ACCESS_COARSE_LOCATION', 'ACCESS_FINE_LOCATION', 'ACCESS_BACKGR
   .map((p) => `    <uses-permission android:name="android.permission.${p}" tools:node="remove" />`)
   .join('\n');
 if (remove) m = m.replace('</manifest>', `${remove}\n</manifest>`);
+// Mises à jour installées depuis l'app (Android demande l'accord une seule fois)
+if (!m.includes('REQUEST_INSTALL_PACKAGES')) {
+  m = m.replace('</manifest>', '    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />\n</manifest>');
+}
 // Téléchargement automatique du modèle de lecture du texte par les services Google Play
 if (!m.includes('com.google.mlkit.vision.DEPENDENCIES')) {
   m = m.replace('</application>', '    <meta-data android:name="com.google.mlkit.vision.DEPENDENCIES" android:value="ocr" />\n    </application>');

@@ -55,6 +55,24 @@
     },
 
     // Vérifie s'il existe un APK plus récent sur GitHub.
+    // Mise à jour dans l'app (APK 1.0.12 et plus) : téléchargement en arrière-plan puis installation.
+    hasUpdater: () => !!P('Updater'),
+    async updaterStatus(build) {
+      return P('Updater').status({ build });
+    },
+    async downloadUpdate(url, build, onProgress) {
+      const U = P('Updater');
+      const h = onProgress ? await U.addListener('progress', onProgress) : null;
+      try {
+        return await U.download({ url, build });
+      } finally {
+        if (h) h.remove();
+      }
+    },
+    async installUpdate(build) {
+      return P('Updater').install({ build });
+    },
+
     async checkApkUpdate() {
       const info = await this.appInfo();
       if (!info) return null;
@@ -68,6 +86,7 @@
         currentBuild: current,
         latest: rel.tag_name,
         available: latest > current,
+        latestBuild: latest,
         url: asset ? asset.browser_download_url : this.apkUrl,
         notes: rel.body || '',
       };
