@@ -110,7 +110,9 @@ addEventListener('checkUpdates', async (resolve, reject) => {
     for (const s of st.series.filter((x) => x.source === 'animesama')) {
       for (const title of s.oeuvres || []) {
         try {
-          const base = (urls.animesama || 'https://anime-sama.to').replace(/\/+$/, '');
+          let base = (urls.animesama || '').trim().replace(/\/+$/, '');
+          // anime-sama.to a déménagé sur anime-sama.tv le 13/12/2026.
+          if (!base || /^https?:\/\/(www\.)?anime-sama\.(to|fr|org|si|eu)$/i.test(base)) base = 'https://anime-sama.tv';
           const res = await fetch(base + '/s2/scans/get_nb_chap_et_img.php?oeuvre=' + encodeURIComponent(title), { headers: { Referer: base + '/', 'X-Requested-With': 'XMLHttpRequest' } });
           if (!res.ok) continue;
           const counts = await res.json();
