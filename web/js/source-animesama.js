@@ -1,10 +1,16 @@
 /* Source Anime-Sama (section Scans, en français). Pas d'API : lecture des pages du site.
-   L'adresse du site change parfois : elle est modifiable dans Réglages. */
+   L'adresse du site change parfois : elle est modifiable dans Réglages.
+   13/12/2026 : anime-sama.to a déménagé sur anime-sama.tv (l'ancienne adresse renvoie vers /transfert/). */
 (function (g) {
   'use strict';
   const MR = (g.MR = g.MR || {});
-  const DEFAULT_BASE = 'https://anime-sama.to';
-  const base = () => ((MR.settings.get().sourceUrls || {}).animesama || DEFAULT_BASE).replace(/\/+$/, '');
+  const DEFAULT_BASE = 'https://anime-sama.tv';
+  // Anciennes adresses connues : remplacées par la nouvelle, même si elles ont été saisies dans Réglages.
+  const OLD_HOSTS = /^https?:\/\/(www\.)?anime-sama\.(to|fr|org|si|eu)\/*$/i;
+  const base = () => {
+    const u = ((MR.settings.get().sourceUrls || {}).animesama || '').trim().replace(/\/+$/, '');
+    return !u || OLD_HOSTS.test(u) ? DEFAULT_BASE : u;
+  };
   const headers = () => ({ Referer: base() + '/' });
 
   const abs = (href) => {
@@ -17,8 +23,15 @@
 
   async function page(url) {
     const r = await MR.net.text(url, { headers: headers() });
+    // Page de déménagement du site : l'adresse dans Réglages n'est plus la bonne.
+    if (/\/transfert\/?(\?|#|$)/.test(r.url || '') || /<title>[^<]*transfert vers/i.test(r.text || '')) {
+      throw new Error("Anime-Sama a changé d'adresse : mets la nouvelle dans Réglages › Sources");
+    }
     return MR.net.html(r.text, r.url || url);
   }
+
+  // Le site prend le plus grand numéro de dossier (il peut manquer des chapitres), pas le nombre de dossiers.
+  const lastIndex = (counts) => Object.keys(counts || {}).reduce((m, k) => Math.max(m, parseInt(k, 10) || 0), 0);
 
   function parseCards(doc, selector) {
     return Array.from(doc.querySelectorAll(selector)).map((el) => {
@@ -99,7 +112,7 @@
         }
       }
     }
-    const total = Math.max(Object.keys(counts).length, 0);
+    const total = lastIndex(counts);
     while (names.length < total) names.push(String(names.length + 1 - delay));
 
     const group = panel.name.replace(/Scans|\(|\)/g, '').trim() || 'Anime-Sama';
