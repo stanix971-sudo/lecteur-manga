@@ -2,7 +2,7 @@
 
 Application perso pour lire des mangas, manhwas et manhuas, suivre ses séries et être prévenu des nouveaux chapitres.
 
-Sources : **MangaDex** (API officielle, FR/EN…), **Anime-Sama** (scans VF), **FMTeam** (VF), **Asura Scans** (EN). Les adresses des sites sont modifiables dans Réglages si un site change de domaine.
+Sources : **MangaDex** (API officielle, FR/EN…), **Anime-Sama** (scans VF), **FMTeam** (VF), **Asura Scans** (EN), **Thunder Scans**, **Ninko Comics** et **MangaBuddy** (EN, MangaBuddy redirige désormais vers MangaK), ainsi que plusieurs sites de teams (Sushi-Scan, King of Shojo, Poseidon Scans…). Les adresses des sites sont modifiables dans Réglages si un site change de domaine.
 
 - **Application Android (APK)** : c'est la version principale. Elle charge l'interface publiée sur GitHub Pages, donc chaque modification poussée sur GitHub arrive automatiquement dans l'app, sans réinstaller.
 - **Site web** : https://stanix971-sudo.github.io/lecteur-manga/ (même interface). MangaDex bloque la lecture depuis un site tiers dans un navigateur, la lecture complète se fait donc dans l'app Android.
@@ -41,7 +41,7 @@ Sources : **MangaDex** (API officielle, FR/EN…), **Anime-Sama** (scans VF), **
 web/                 Interface (HTML/CSS/JS sans compilation) publiée sur GitHub Pages
   js/core.js         Stockage local (IndexedDB), réglages, bibliothèque, progression
   js/net.js          Réseau : client HTTP natif dans l'app, proxy optionnel dans un navigateur
-  js/source-*.js     Sources (mangadex, animesama, fmteam, asura). Ajouter une source = un nouveau fichier avec la même interface
+  js/source-*.js     Sources (mangadex, animesama, fmteam, asura, wp = sites WordPress/Next.js, more = Ninko Comics et MangaBuddy). Ajouter une source = un nouveau fichier avec la même interface
   js/reader.js       Lecteur
   js/app.js          Écrans et navigation
 www/                 Fichiers embarqués dans l'APK (page hors connexion, tâche de fond)

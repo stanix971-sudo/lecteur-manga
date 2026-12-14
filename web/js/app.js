@@ -2,7 +2,7 @@
 (function (g) {
   'use strict';
   const MR = g.MR;
-  const SOURCE_ORDER = ['mangadex', 'animesama', 'fmteam', 'asura', 'sushiscan', 'mangascantrad', 'mangasorigines', 'poseidon', 'kingofshojo'];
+  const SOURCE_ORDER = ['mangadex', 'animesama', 'fmteam', 'asura', 'sushiscan', 'mangascantrad', 'mangasorigines', 'poseidon', 'kingofshojo', 'thunderscans', 'ninkocomics', 'mangabuddy'];
   const getSrc = (id) => MR.sources[id] || MR.sources.mangadex;
   const enc = encodeURIComponent;
   const splitKey = (key) => { const i = key.indexOf(':'); return [key.slice(0, i), key.slice(i + 1)]; };

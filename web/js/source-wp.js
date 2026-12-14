@@ -130,11 +130,37 @@
   function themesia(cfg) {
     const site = makeSite(cfg);
     const dir = cfg.dir || '/manga';
+    // Certains sites (Thunder Scans) ajoutent un préfixe numérique qui change dans l'adresse
+    // des séries (« /comics/123456-titre/ ») : on garde l'adresse sans préfixe comme identifiant
+    // et on retrouve l'adresse du moment dans la liste complète du site.
+    const permaId = (p) => {
+      if (!cfg.randomSlug) return p;
+      const slug = p.replace(/[?#].*$/, '').replace(/\/+$/, '').split('/').pop().replace(/^\d+-/, '');
+      return `${dir}/${slug}/`;
+    };
+    let slugMap = null;
+    async function realPath(id) {
+      if (!cfg.randomSlug) return id;
+      const slug = id.replace(/\/+$/, '').split('/').pop();
+      if (!slugMap || Date.now() - slugMap.at > 3600000 || !slugMap.map.has(slug)) {
+        try {
+          const d = await site.doc(`${dir}/list-mode/`);
+          const map = new Map();
+          d.querySelectorAll('div.soralist ul li a.series, .soralist a.series').forEach((a) => {
+            const s = pathOf(a.getAttribute('href'), site.base()).replace(/\/+$/, '').split('/').pop();
+            map.set(s.replace(/^\d+-/, ''), s);
+          });
+          slugMap = { map, at: Date.now() };
+        } catch (e) { /* on tente l'adresse sans préfixe */ }
+      }
+      const real = slugMap && slugMap.map.get(slug);
+      return real ? `${dir}/${real}/` : id;
+    }
     const cards = (d) => Array.from(d.querySelectorAll('.listupd .bs .bsx, .utao .uta .imgu, .listo .bs .bsx')).map((el) => {
       const a = el.querySelector('a');
       if (!a) return null;
-      const title = a.getAttribute('title') || txt(el.querySelector('.tt')) || txt(a);
-      return site.card(pathOf(a.getAttribute('href'), site.base()), title.trim(), imgSrc(el.querySelector('img')));
+      const title = (cfg.ttTitle && txt(el.querySelector('.bigor .tt, h3 a'))) || a.getAttribute('title') || txt(el.querySelector('.tt')) || txt(a);
+      return site.card(permaId(pathOf(a.getAttribute('href'), site.base())), title.trim(), imgSrc(el.querySelector('img')));
     }).filter((x) => x && x.title);
     const hasNext = (d) => !!d.querySelector('div.pagination .next, div.hpage .r');
     async function listing(params, offset) {
@@ -160,6 +186,8 @@
       return Array.from(d.querySelectorAll('#chapterlist li, div.bxcl li, div.cl li')).map((li) => {
         const a = li.querySelector('a');
         if (!a) return null;
+        // Chapitres payants (accès anticipé) : pas d'adresse ou fenêtre « verrouillé ».
+        if (!(a.getAttribute('href') || '').trim() || li.querySelector("[data-bs-target='#lockedChapterModal']")) return null;
         const label = txt(li.querySelector('.chapternum, .lch a')) || txt(a);
         const ch = makeChapter(pathOf(a.getAttribute('href'), site.base()), label, cfg.lang, cfg.name, parseDate(txt(li.querySelector('.chapterdate'))));
         const dn = parseFloat(li.getAttribute('data-num'));
@@ -171,7 +199,7 @@
     async function seriesDoc(id) {
       const c = cache.get(id);
       if (c && Date.now() - c.at < 60000) return c.d;
-      const d = await site.doc(id);
+      const d = await site.doc(await realPath(id));
       cache.set(id, { d, at: Date.now() });
       return d;
     }
@@ -429,10 +457,14 @@
     }, site);
   }
 
+  // Outils partagés avec les autres sources HTML (source-more.js).
+  MR.wp = { txt, pathOf, imgSrc, statusOf, numOf, parseDate, makeChapter, makeSite, register, paged, findObject };
+
   // ---------- Sites ----------
   themesia({ id: 'sushiscan', name: 'Sushi-Scan', base: 'https://sushiscan.net', lang: 'fr', dir: '/catalogue', searchS: true, origLang: 'ja' });
   themesia({ id: 'kingofshojo', name: 'King of Shojo', base: 'https://kingofshojo.com', lang: 'en', origLang: 'ko' });
   madara({ id: 'mangascantrad', name: 'Manga-Scantrad', base: 'https://manga-scantrad.io', lang: 'fr', origLang: 'ja' });
   origines({ id: 'mangasorigines', name: 'Mangas-Origines', base: 'https://mangas-origines.fr', lang: 'fr', path: 'oeuvre', origLang: 'ko' });
+  themesia({ id: 'thunderscans', name: 'Thunder Scans', base: 'https://en-thunderscans.com', lang: 'en', dir: '/comics', randomSlug: true, ttTitle: true, origLang: 'ko' });
   poseidon({ id: 'poseidon', name: 'Poseidon Scans', base: 'https://poseidon-scans.net', lang: 'fr', origLang: 'ko' });
 })(self);

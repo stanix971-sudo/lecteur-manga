@@ -10,7 +10,7 @@ const ok = (name, info = '') => { results.push(['OK', name, info]); log('OK  ', 
 const ko = (name, info = '') => { results.push(['ÉCHEC', name, info]); log('FAIL', name, info); };
 // Sites qui refusent les machines de test (protection anti-robot) : signalés sans faire échouer les tests.
 const warn = (name, info = '') => { results.push(['AVERT', name, info]); log('WARN', name, info); };
-const MAYBE_BLOCKED = new Set(['sushiscan', 'mangascantrad', 'mangasorigines']);
+const MAYBE_BLOCKED = new Set(['sushiscan', 'mangascantrad', 'mangasorigines', 'thunderscans', 'ninkocomics', 'mangabuddy']);
 fs.mkdirSync('e2e-out', { recursive: true });
 
 const [device] = await android.devices();
@@ -32,7 +32,7 @@ env.translate ? ok('Module de traduction présent') : ko('Module de traduction p
 const withTimeout = (p, ms, label) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('délai dépassé : ' + label)), ms))]);
 
 // 1. Sources : liste -> fiche -> chapitres -> pages -> première image
-const sources = ['mangadex', 'animesama', 'fmteam', 'asura', 'sushiscan', 'mangascantrad', 'mangasorigines', 'poseidon', 'kingofshojo'];
+const sources = ['mangadex', 'animesama', 'fmteam', 'asura', 'sushiscan', 'mangascantrad', 'mangasorigines', 'poseidon', 'kingofshojo', 'thunderscans', 'ninkocomics', 'mangabuddy'];
 const englishChapters = [];
 for (const s of sources) {
   try {
