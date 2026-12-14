@@ -133,12 +133,23 @@
       const url = st.pages.urls[i];
       try {
         const meta = st.pages.meta && st.pages.meta[i];
-        const u = await MR.net.image(url, {
+        const load = (u0) => MR.net.image(u0, {
           priority,
           headers: st.source.imageHeaders ? st.source.imageHeaders() : undefined,
           transform: st.source.transform ? st.source.transform(meta) : null,
-          onReport: (info) => st.source.report && st.source.report(url, true, info),
+          onReport: (info) => st.source.report && st.source.report(u0, true, info),
         });
+        // Adresses de secours proposées par la source (autre serveur d'images).
+        const alts = st.source.imageFallbacks ? st.source.imageFallbacks(url) : [];
+        let u;
+        try {
+          u = await load(url);
+        } catch (e0) {
+          if (!alts.length) throw e0;
+          for (let k = 0; k < alts.length && !u; k++) {
+            try { u = await load(alts[k]); } catch (e1) { if (k === alts.length - 1) throw e1; }
+          }
+        }
         if (u.startsWith('blob:')) st.objectUrls.push(u);
         return u;
       } catch (e) {
