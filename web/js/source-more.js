@@ -1,4 +1,4 @@
-/* Sources anglaises supplémentaires : Ninko Comics (pages HTML) et MangaBuddy
+/* Sources supplémentaires : Ninko Comics (pages HTML), Mangas Kaï (ex-Mangas-Origines) et MangaBuddy
    (le site redirige désormais vers MangaK : API JSON + pages Next.js).
    Logique reprise des extensions Mihon (keiyoushi/extensions-source).
    S'appuie sur les outils de source-wp.js (MR.wp). */
@@ -162,7 +162,9 @@
       },
       async pages(chapterId) {
         const p = await pageProps(chapterId);
-        const urls = (p.initialChapter && p.initialChapter.images) || [];
+        // Le site est passé de « images » (liste d'adresses) à « pages » (objets { url, width, height }).
+        const ch = p.initialChapter || {};
+        const urls = (ch.pages || ch.images || []).map((x) => (typeof x === 'string' ? x : x && x.url)).filter(Boolean);
         if (!urls.length) throw new Error('Aucune page trouvée pour ce chapitre');
         return { urls, expires: Infinity };
       },
@@ -179,6 +181,145 @@
     }, site);
   }
 
+  // ---------- Mangas Kaï (ex-Mangas-Origines, site Nuxt) ----------
+  // Tout le catalogue tient dans un JSON (/wp/oeuvres) ; fiches et chapitres sont dans
+  // les données Nuxt de la page (__NUXT_DATA__). Les identifiants restent ceux de
+  // Mangas-Origines (« slug » et « slug/chapitre-12 ») : la bibliothèque continue de marcher.
+  function nuxtData(text) {
+    const m = /<script[^>]*id="__NUXT_DATA__"[^>]*>([\s\S]*?)<\/script>/.exec(text);
+    if (!m) return null;
+    const a = JSON.parse(m[1]);
+    const memo = new Map();
+    const SPECIAL = /^(Reactive|ShallowReactive|Ref|ShallowRef|EmptyRef|EmptyShallowRef|NuxtError|Date|Set|Map|Object)$/;
+    const h = (i) => {
+      if (typeof i !== 'number' || i < 0) return undefined;
+      if (memo.has(i)) return memo.get(i);
+      const v = a[i];
+      if (v === null || typeof v !== 'object') { memo.set(i, v); return v; }
+      if (Array.isArray(v)) {
+        if (typeof v[0] === 'string' && SPECIAL.test(v[0])) {
+          const t = v[0];
+          let r;
+          if (t === 'Date') r = new Date(v[1]);
+          else if (t === 'Set') r = v.slice(1).map(h);
+          else if (t === 'Map') { r = {}; for (let k = 1; k < v.length; k += 2) r[h(v[k])] = h(v[k + 1]); }
+          else if (/^Empty/.test(t)) r = undefined;
+          else r = h(v[1]);
+          memo.set(i, r);
+          return r;
+        }
+        const r = [];
+        memo.set(i, r);
+        v.forEach((x) => r.push(h(x)));
+        return r;
+      }
+      const r = {};
+      memo.set(i, r);
+      for (const k of Object.keys(v)) r[k] = h(v[k]);
+      return r;
+    };
+    const root = h(1) || {};
+    return root.data || {};
+  }
+  const fold = (s) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+
+  function kai(cfg) {
+    const site = makeSite(cfg);
+    const PER = 30;
+    const TYPES = ['manhwa', 'manhua', 'manga', 'webnovel'];
+    const LANG = { manhwa: 'ko', manhua: 'zh', manga: 'ja' };
+    let catCache = null;
+    // Ligne du catalogue : [id, titre, slug, couverture, grande couverture, type, genres, abonnés, vues, note, ?, nb chapitres, mise à jour, autre titre, …]
+    async function catalogue() {
+      if (catCache && Date.now() - catCache.at < 10 * 60000) return catCache.rows;
+      const r = await MR.net.text(site.abs('/wp/oeuvres'), { headers: Object.assign(site.headers(), { Accept: 'application/json, */*' }) });
+      let j;
+      try { j = JSON.parse(r.text); } catch (e) {
+        if (/challenge-platform|Just a moment/.test(r.text.slice(0, 4000))) throw new Error(cfg.name + ' demande une vérification anti-robot : ouvre le site une fois dans le navigateur.');
+        throw new Error('Catalogue illisible');
+      }
+      // Les romans (webnovels) n'ont pas d'images : on les écarte.
+      const rows = (j.s || []).filter((x) => Array.isArray(x) && x[2] && TYPES[x[5]] !== 'webnovel');
+      catCache = { rows, at: Date.now() };
+      return rows;
+    }
+    const toCard = (x) => {
+      const m = site.card(x[2], x[1], x[3] ? site.abs(x[3]) : '');
+      if (x[4]) m.coverLarge = site.abs(x[4]);
+      m.url = `${site.base()}/manga/${x[2]}/`;
+      if (LANG[TYPES[x[5]]]) m.origLang = LANG[TYPES[x[5]]];
+      return m;
+    };
+    const page = (rows, offset) => paged(rows.slice(offset || 0, (offset || 0) + PER).map(toCard), offset || 0, (offset || 0) + PER < rows.length);
+    const cache = new Map();
+    async function data(path, prefix) {
+      const c = cache.get(path);
+      if (c && Date.now() - c.at < 60000) return c.v;
+      const r = await MR.net.text(site.abs(path), { headers: site.headers() });
+      const d = nuxtData(r.text);
+      if (!d) {
+        if (/challenge-platform|Just a moment/.test(r.text.slice(0, 4000))) throw new Error(cfg.name + ' demande une vérification anti-robot : ouvre le site une fois dans le navigateur.');
+        throw new Error('Données de la page introuvables');
+      }
+      const k = Object.keys(d).find((x) => x.startsWith(prefix));
+      const v = k && d[k];
+      if (!v) throw new Error(prefix === 'fiche-' ? 'Série introuvable' : 'Chapitre introuvable');
+      cache.set(path, { v, at: Date.now() });
+      return v;
+    }
+    const fiche = async (id) => (await data(`/manga/${id}/`, 'fiche-')).s || {};
+    register(cfg, {
+      kinds: [['latest', 'Mis à jour'], ['popular', 'Populaires'], ['follows', 'Les plus suivis']],
+      async list(kind, opts = {}) {
+        const col = kind === 'popular' ? 8 : kind === 'follows' ? 7 : 12;
+        const rows = (await catalogue()).slice().sort((a, b) => (b[col] || 0) - (a[col] || 0));
+        return page(rows, opts.offset);
+      },
+      async search(q, opts = {}) {
+        const words = fold(q).split(/\s+/).filter(Boolean);
+        const rows = (await catalogue()).filter((x) => {
+          const t = fold(x[1] + ' ' + (x[13] || '') + ' ' + x[2].replace(/-/g, ' '));
+          return words.every((w) => t.includes(w));
+        });
+        return page(rows, opts.offset);
+      },
+      mangaUrl: (id) => `${site.base()}/manga/${id}/`,
+      chapterUrl: (chapterId) => `${site.base()}/manga/${chapterId}/`,
+      async manga(id) {
+        const f = await fiche(id);
+        const m = site.card(id, f.t || id, f.couv ? site.abs(f.couv) : '');
+        m.url = `${site.base()}/manga/${id}/`;
+        m.description = String(f.synopsis || '').replace(/<[^>]+>/g, '').trim();
+        m.tags = (f.genres || []).map((x) => x && x.nom).filter(Boolean);
+        m.authors = [...new Set([...(f.auteurs || []), ...(f.artistes || [])])].filter((x) => typeof x === 'string');
+        m.status = /going|cours/i.test(f.statut || '') ? 'ongoing' : /termin|complet|fini/i.test(f.statut || '') ? 'completed' : null;
+        if (LANG[f.type]) m.origLang = LANG[f.type];
+        return m;
+      },
+      async chapters(id) {
+        const f = await fiche(id);
+        return (f.chapitres || []).filter((c) => c && c.slug).map((c) => makeChapter(
+          `${id}/${c.slug}`,
+          (c.nom || c.slug) + (c.ext ? ' – ' + c.ext : ''),
+          cfg.lang, cfg.name,
+          c.date ? new Date(c.date * 1000).toISOString() : null));
+      },
+      async pages(chapterId) {
+        const v = await data(`/manga/${chapterId}/`, 'chapitre-');
+        // Les très longues images sont aussi proposées découpées en tranches (« t ») : plus légères à afficher.
+        const urls = [];
+        (v.pages || []).forEach((p) => {
+          if (!p) return;
+          if (Array.isArray(p.t) && p.t.length) p.t.forEach((x) => x && x.u && urls.push(site.abs(x.u)));
+          else if (p.u || p.o) urls.push(site.abs(p.u || p.o));
+        });
+        if (!urls.length) throw new Error(v.texte ? 'Ce chapitre est un roman (texte sans images)' : 'Chapitre verrouillé ou pages introuvables');
+        return { urls, expires: Infinity };
+      },
+    }, site);
+  }
+
   ninko({ id: 'ninkocomics', name: 'Ninko Comics', base: 'https://ninkocomics.com', lang: 'en', origLang: 'ko' });
+  kai({ id: 'mangasorigines', name: 'Mangas Kaï', base: 'https://mangaskai.com', oldBase: /mangas-origines\./i, lang: 'fr', origLang: 'ko' });
   mangak({ id: 'mangabuddy', name: 'MangaBuddy', base: 'https://mangak.io', lang: 'en', origLang: 'ko' });
 })(self);
