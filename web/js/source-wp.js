@@ -81,7 +81,11 @@
 
   // Base commune : adresse modifiable dans Réglages, pages HTML, en-têtes Referer.
   function makeSite(cfg) {
-    const base = () => ((MR.settings.get().sourceUrls || {})[cfg.id] || cfg.base).replace(/\/+$/, '');
+    const base = () => {
+      const b = ((MR.settings.get().sourceUrls || {})[cfg.id] || cfg.base).replace(/\/+$/, '');
+      // Ancienne adresse gardée dans les réglages après un déménagement du site : on prend la nouvelle.
+      return cfg.oldBase && cfg.oldBase.test(b) ? cfg.base : b;
+    };
     const headers = () => ({ Referer: base() + '/' });
     const abs = (p) => (/^https?:/.test(p) ? p : base() + (p.startsWith('/') ? '' : '/') + p);
     async function doc(url, opts = {}) {
@@ -464,7 +468,7 @@
   themesia({ id: 'sushiscan', name: 'Sushi-Scan', base: 'https://sushiscan.net', lang: 'fr', dir: '/catalogue', searchS: true, origLang: 'ja' });
   themesia({ id: 'kingofshojo', name: 'King of Shojo', base: 'https://kingofshojo.com', lang: 'en', origLang: 'ko' });
   madara({ id: 'mangascantrad', name: 'Manga-Scantrad', base: 'https://manga-scantrad.io', lang: 'fr', origLang: 'ja' });
-  origines({ id: 'mangasorigines', name: 'Mangas-Origines', base: 'https://mangas-origines.fr', lang: 'fr', path: 'oeuvre', origLang: 'ko' });
+  // Mangas-Origines est devenu Mangas Kaï (mangaskai.com) en décembre 2026 : voir source-more.js.
   themesia({ id: 'thunderscans', name: 'Thunder Scans', base: 'https://en-thunderscans.com', lang: 'en', dir: '/comics', randomSlug: true, ttTitle: true, origLang: 'ko' });
   poseidon({ id: 'poseidon', name: 'Poseidon Scans', base: 'https://poseidon-scans.net', lang: 'fr', origLang: 'ko' });
 })(self);

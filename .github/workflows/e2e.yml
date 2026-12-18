@@ -2,10 +2,24 @@ name: Tests Android (émulateur)
 
 # Installe l'application sur un vrai Android (émulateur) avec l'interface de la
 # branche testée, puis vérifie : sources, lecture, traduction, absence de plantage.
+# Chaque matin, la même application teste aussi toutes les sources de la branche main
+# (surveillance) : si une source tombe en panne, un ticket « Source en panne » est ouvert
+# sur GitHub, puis fermé automatiquement quand elle remarche.
 on:
   push:
     branches-ignore: [main]
+  schedule:
+    - cron: '23 4 * * *'
   workflow_dispatch:
+    inputs:
+      sources_only:
+        description: Tester seulement les sources (surveillance)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  issues: write
 
 jobs:
   e2e:
@@ -64,6 +78,42 @@ jobs:
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
           script: bash scripts/e2e/run.sh
+        env:
+          SOURCES_ONLY: ${{ (github.event_name == 'schedule' || inputs.sources_only) && '1' || '' }}
+
+      - name: Surveillance des sources (ticket GitHub)
+        if: always() && (github.event_name == 'schedule' || inputs.sources_only)
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const LABEL = 'source-en-panne';
+            const TITLE = 'Source en panne';
+            let res = null;
+            try { res = JSON.parse(fs.readFileSync('e2e-out/rapport.json', 'utf8')); } catch (e) { /* pas de rapport */ }
+            const src = (res || []).filter((r) => r.nom.startsWith('Source '));
+            const broken = src.filter((r) => r.etat === 'ÉCHEC');
+            const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            // Émulateur sans réseau ou planté : presque tout échoue, ce n'est pas une panne de source.
+            if (!src.length || broken.length > src.length * 0.6) {
+              core.warning(`Test des sources impossible (${broken.length}/${src.length} en échec) : à relancer. ${runUrl}`);
+              return;
+            }
+            const { data: open } = await github.rest.issues.listForRepo({ ...context.repo, state: 'open', labels: LABEL, per_page: 10 });
+            const issue = open[0];
+            const lines = (l) => l.map((r) => `- **${r.nom.replace('Source ', '')}** : ${r.etat}${r.info ? ' — ' + r.info : ''}`).join('\n');
+            if (broken.length) {
+              const body = `Le test du ${new Date().toLocaleDateString('fr-FR')} a trouvé ${broken.length} source(s) en panne :\n\n${lines(broken)}\n\n[Détails du test](${runUrl})`;
+              if (issue) await github.rest.issues.createComment({ ...context.repo, issue_number: issue.number, body });
+              else {
+                try { await github.rest.issues.createLabel({ ...context.repo, name: LABEL, color: 'd73a4a' }); } catch (e) { /* existe déjà */ }
+                await github.rest.issues.create({ ...context.repo, title: TITLE + ' : ' + broken.map((r) => r.nom.replace('Source ', '')).join(', '), labels: [LABEL], body });
+              }
+              core.setFailed(`${broken.length} source(s) en panne`);
+            } else if (issue) {
+              await github.rest.issues.createComment({ ...context.repo, issue_number: issue.number, body: `Toutes les sources remarchent (test du ${new Date().toLocaleDateString('fr-FR')}).\n\n${lines(src)}\n\n[Détails du test](${runUrl})` });
+              await github.rest.issues.update({ ...context.repo, issue_number: issue.number, state: 'closed' });
+            }
 
       - uses: actions/upload-artifact@v4
         if: always()
