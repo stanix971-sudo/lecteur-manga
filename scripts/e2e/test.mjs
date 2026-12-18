@@ -233,6 +233,20 @@ for (const mode of ['webtoon', 'rtl', 'ltr', 'vertical']) {
     return await page.$eval('.rd-pnum', (e) => e.textContent);
   });
 }
+await step('Bouton Actualiser (images manquantes)', async () => {
+  await page.evaluate(() => document.querySelector('#rd-reload').click());
+  await page.waitForFunction(() => !document.querySelector('#rd-reload').disabled, null, { timeout: 60000 });
+  return await page.evaluate(() => (document.querySelector('#toast') || {}).textContent || 'ok');
+});
+await step('Panneau des chapitres (depuis la droite)', async () => {
+  await page.evaluate(() => document.querySelector('#rd-chs').click());
+  await page.waitForFunction(() => document.querySelector('.rd-drawer-wrap.open .rd-dr-ch.on'), null, { timeout: 20000 });
+  const r = await page.evaluate(() => `${document.querySelectorAll('.rd-dr-ch').length} chapitres, actuel : ${document.querySelector('.rd-dr-ch.on .rd-dr-t').textContent}`);
+  device.shell('input keyevent 4'); // le retour Android ferme le panneau sans quitter le lecteur
+  await page.waitForFunction(() => !document.querySelector('.rd-drawer-wrap.open'), null, { timeout: 20000 });
+  if (!(await page.evaluate(() => document.body.classList.contains('reading')))) throw new Error('le retour a quitté le lecteur');
+  return r;
+});
 await step('Chapitre suivant', async () => {
   const before = await page.evaluate(() => location.hash);
   const has = await page.$eval('#rd-next', (b) => !b.disabled);

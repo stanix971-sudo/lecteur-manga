@@ -180,6 +180,7 @@
 
   function setImg(img, i, priority) {
     img.dataset.i = i;
+    img.dataset.loading = '1';
     img.classList.remove('err');
     return loadPage(i, priority).then((u) => {
       if (u && img.dataset.i == i) img.src = u;
@@ -188,7 +189,50 @@
         img.classList.add('err');
         img.removeAttribute('src');
       }
-    });
+    }).finally(() => { if (img.dataset.i == i) delete img.dataset.loading; });
+  }
+
+  // ---------- Actualiser : relance les images qui n'ont pas chargé ----------
+  async function reloadMissing() {
+    if (!S) return;
+    const st = S;
+    const btn = $('#rd-reload', root);
+    if (btn) { btn.classList.add('spin'); btn.disabled = true; }
+    let count = 0;
+    try {
+      await refreshPages(st, true).catch(() => {}); // adresses neuves (certains serveurs les font expirer)
+      if (S !== st) return;
+      if (st.mode === 'webtoon') {
+        const jobs = [];
+        $$('.wt-page', st.stage).forEach((el) => {
+          const img = $('img', el);
+          const i = +el.dataset.i;
+          if (el.classList.contains('ok') || img.dataset.loading) return;
+          const tried = img.dataset.i != null || img.classList.contains('err') || el.classList.contains('err');
+          if (!tried && Math.abs(i - st.page) > 3) return; // pas encore demandée : chargée au défilement
+          st.imgs[i] = null;
+          el.classList.remove('err');
+          img.removeAttribute('src');
+          count++;
+          jobs.push(setImg(img, i, Math.abs(i - st.page) <= 2));
+        });
+        await Promise.all(jobs);
+      } else if (st.page < st.pages.urls.length) {
+        for (let k = 1; k <= 4; k++) loadPage(st.page + k).catch(() => {}); // préchargement raté : relancé
+        if (!st.pg.img.complete || !st.pg.img.naturalWidth || !$('.pg-err', st.stage).hidden) {
+          count++;
+          showPaged(st.page, true);
+        }
+      }
+    } finally {
+      if (btn && btn.isConnected) { btn.classList.remove('spin'); btn.disabled = false; }
+    }
+    if (S !== st) return;
+    if (!count) MR.toast('Toutes les images visibles sont chargées.');
+    else {
+      const failed = st.mode === 'webtoon' ? $$('.wt-page.err, .wt-page img.err', st.stage).length : 0;
+      MR.toast(failed ? `${failed} image${failed > 1 ? 's' : ''} toujours indisponible${failed > 1 ? 's' : ''}.` : `${count} image${count > 1 ? 's' : ''} rechargée${count > 1 ? 's' : ''}.`);
+    }
   }
 
   // ---------- Construction de l'interface ----------
@@ -203,6 +247,8 @@
         <div class="rd-top">
           <button class="icon-btn" id="rd-back" aria-label="Retour"><svg viewBox="0 0 24 24"><path d="M15.4 5.4 14 4l-8 8 8 8 1.4-1.4L8.8 12z"/></svg></button>
           <div class="rd-titles"><div class="rd-t1">${esc(S.manga.title)}</div><div class="rd-t2">${esc(S.chapter.label || '')}</div></div>
+          <button class="icon-btn" id="rd-reload" aria-label="Recharger les images manquantes"><svg viewBox="0 0 24 24"><path d="M17.65 6.35A7.96 7.96 0 0 0 12 4a8 8 0 1 0 7.73 10h-2.08A6 6 0 1 1 12 6c1.66 0 3.14.69 4.22 1.78L13 11h7V4z"/></svg></button>
+          <button class="icon-btn" id="rd-chs" aria-label="Liste des chapitres"><svg viewBox="0 0 24 24"><path d="M3 13h2v-2H3zm0 4h2v-2H3zm0-8h2V7H3zm4 4h14v-2H7zm0 4h14v-2H7zM7 7v2h14V7z"/></svg></button>
           <button class="icon-btn" id="rd-set" aria-label="Réglages de lecture"><svg viewBox="0 0 24 24"><path d="M3 17v2h6v-2zM3 5v2h10V5zm10 16v-2h8v-2h-8v-2h-2v6zM7 9v2H3v2h4v2h2V9zm14 4v-2H11v2zm-6-4h2V7h4V5h-4V3h-2z"/></svg></button>
         </div>
         <div class="rd-bottom">
@@ -215,11 +261,15 @@
           </div>
           <div class="rd-modes">${MODES.map(([k, l]) => `<button class="chip ${S.mode === k ? 'on' : ''}" data-mode="${k}">${l}</button>`).join('')}</div>
         </div>
+        <div class="rd-drawer-wrap"><aside class="rd-drawer" aria-label="Chapitres"></aside></div>
       </div>`;
     S.el = $('.rd', root);
     S.stage = $('.rd-stage', root);
     $('#rd-back').onclick = quit;
     $('#rd-set').onclick = openSettings;
+    $('#rd-reload').onclick = reloadMissing;
+    $('#rd-chs').onclick = openDrawer;
+    wireDrawer();
     $('#rd-prev').onclick = () => goChapter(-1);
     $('#rd-next').onclick = () => goChapter(1);
     const range = $('#rd-range');
@@ -500,10 +550,7 @@
         if (!en.isIntersecting) continue;
         const el = en.target;
         const img = $('img', el);
-        if (!img.src && !img.dataset.loading) {
-          img.dataset.loading = '1';
-          setImg(img, +el.dataset.i).finally(() => delete img.dataset.loading);
-        }
+        if (!img.src && !img.dataset.loading) setImg(img, +el.dataset.i);
       }
     }, { root: S.stage, rootMargin: '200% 0px' });
     pagesEl.forEach((el) => io.observe(el));
@@ -882,6 +929,108 @@
     }
   }
 
+  // ---------- Panneau des chapitres (glisse depuis la droite) ----------
+  // Un seul chapitre par numéro : celui de la même équipe / langue que le chapitre ouvert.
+  function drawerChapters() {
+    const langs = MR.settings.get().langs || [];
+    const cur = S.chapter;
+    const rank = (c) => {
+      const li = langs.indexOf(c.lang);
+      return (c.groupId && c.groupId === cur.groupId ? 0 : 100) + (c.lang === cur.lang ? 0 : 10) + (li < 0 ? 9 : li);
+    };
+    const best = new Map();
+    const rest = [];
+    for (const c of S.chapters) {
+      if (c.n == null) { rest.push(c); continue; }
+      const b = best.get(c.n);
+      if (c.id === cur.id || (!b || (b.id !== cur.id && rank(c) < rank(b)))) best.set(c.n, c);
+    }
+    const list = [...best.values()].sort((a, b) => b.n - a.n).concat(rest);
+    if (!list.some((c) => c.id === cur.id)) list.unshift(cur);
+    return list;
+  }
+
+  async function fillDrawer() {
+    const st = S;
+    const box = $('.rd-drawer', root);
+    const prog = await MR.progress.get(st.key).catch(() => ({ chapters: {} }));
+    if (S !== st) return;
+    const list = drawerChapters();
+    box.innerHTML = `<div class="rd-dr-head"><div><div class="rd-t1">Chapitres</div><div class="rd-t2">${list.length} chapitre${list.length > 1 ? 's' : ''}</div></div>
+        <button class="icon-btn" id="rd-dr-close" aria-label="Fermer"><svg viewBox="0 0 24 24"><path d="M19 6.4 17.6 5 12 10.6 6.4 5 5 6.4 10.6 12 5 17.6 6.4 19 12 13.4 17.6 19 19 17.6 13.4 12z"/></svg></button></div>
+      <div class="rd-dr-list">${list.map((c) => {
+        const p = (prog.chapters && prog.chapters[c.id]) || {};
+        const on = c.id === st.chapter.id;
+        const sub = [c.lang ? String(c.lang).toUpperCase() : '', c.group || '', c.publishAt ? new Date(c.publishAt).toLocaleDateString('fr-FR') : '',
+          !p.read && p.page && !on ? `page ${p.page + 1}/${p.total}` : ''].filter(Boolean).join(' · ');
+        return `<button class="rd-dr-ch ${on ? 'on' : ''} ${p.read && !on ? 'read' : ''}" data-id="${esc(c.id)}">
+          <span class="rd-dr-t">${esc(c.label || c.shortLabel || 'Chapitre')}</span>${sub ? `<span class="rd-dr-s">${esc(sub)}</span>` : ''}
+          ${p.read ? '<span class="rd-dr-ok">✓</span>' : ''}</button>`;
+      }).join('')}</div>`;
+    $('#rd-dr-close', box).onclick = closeDrawer;
+    $$('.rd-dr-ch', box).forEach((b) => (b.onclick = () => {
+      if (b.dataset.id === st.chapter.id) return closeDrawer();
+      saveProgress(true);
+      location.replace(MR.link.read(st.key, b.dataset.id));
+    }));
+    const curEl = $('.rd-dr-ch.on', box);
+    if (curEl) curEl.scrollIntoView({ block: 'center' });
+  }
+
+  function openDrawer() {
+    if (!S) return;
+    const wrap = $('.rd-drawer-wrap', root);
+    if (!wrap || wrap.classList.contains('open')) return;
+    wrap.classList.add('open');
+    setUi(false);
+    fillDrawer();
+  }
+  function closeDrawer() {
+    const wrap = $('.rd-drawer-wrap', root);
+    if (!wrap || !wrap.classList.contains('open')) return false;
+    wrap.classList.remove('open');
+    return true;
+  }
+
+  function wireDrawer() {
+    const wrap = $('.rd-drawer-wrap', root);
+    const drawer = $('.rd-drawer', root);
+    wrap.onclick = (e) => { if (e.target === wrap) closeDrawer(); };
+    // Glisser vers la droite sur le panneau : le ferme.
+    let d = null;
+    drawer.addEventListener('touchstart', (e) => { const t = e.touches[0]; d = { x: t.clientX, y: t.clientY, t: Date.now() }; }, { passive: true });
+    drawer.addEventListener('touchend', (e) => {
+      if (!d) return;
+      const t = e.changedTouches[0];
+      const dx = t.clientX - d.x;
+      if (dx > 60 && Math.abs(dx) > Math.abs(t.clientY - d.y) * 1.5 && Date.now() - d.t < 600) closeDrawer();
+      d = null;
+    });
+    // Glisser depuis le bord droit de l'écran vers la gauche : l'ouvre.
+    let edge = null;
+    const onStart = (e) => {
+      edge = null;
+      if (e.touches.length !== 1 || wrap.classList.contains('open') || (S && S.zoom > 1.01)) return;
+      const t = e.touches[0];
+      if (t.clientX > window.innerWidth - 28) edge = { x: t.clientX, y: t.clientY, t: Date.now() };
+    };
+    const onEnd = (e) => {
+      if (!edge) return;
+      const t = e.changedTouches[0];
+      const dx = edge.x - t.clientX;
+      const ok = dx > 50 && dx > Math.abs(t.clientY - edge.y) * 1.5 && Date.now() - edge.t < 800;
+      edge = null;
+      if (ok) { e.stopPropagation(); openDrawer(); } // empêche le changement de page
+    };
+    const el = S.el;
+    el.addEventListener('touchstart', onStart, { capture: true, passive: true });
+    el.addEventListener('touchend', onEnd, { capture: true });
+    S.cleanup.push(() => {
+      el.removeEventListener('touchstart', onStart, { capture: true });
+      el.removeEventListener('touchend', onEnd, { capture: true });
+    });
+  }
+
   // ---------- Réglages du lecteur ----------
   function openSettings() {
     const s = MR.settings.get();
@@ -949,7 +1098,7 @@
   function handleBack() {
     const sh = root.querySelector('.sheet-wrap');
     if (sh) { sh.remove(); return true; }
-    return false;
+    return closeDrawer();
   }
 
   MR.reader = {

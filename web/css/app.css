@@ -226,6 +226,23 @@ body.reading #app { display: none; }
 .rd-modes .chip { min-height: 32px; padding: 0 12px; background: #24262b; }
 .rd-modes .chip.on { background: var(--accent); }
 .rd-sheet { z-index: 30; }
+
+/* Panneau des chapitres (depuis la droite) */
+.rd-drawer-wrap { position: absolute; inset: 0; z-index: 25; background: rgba(0,0,0,0); pointer-events: none; transition: background .22s; }
+.rd-drawer-wrap.open { background: rgba(0,0,0,.5); pointer-events: auto; }
+.rd-drawer { position: absolute; top: 0; right: 0; bottom: 0; width: min(84vw, 360px); display: flex; flex-direction: column; background: var(--bg2); color: var(--text); box-shadow: -8px 0 24px rgba(0,0,0,.5); transform: translateX(105%); transition: transform .25s ease; padding: var(--st) var(--sr) 0 0; }
+.rd-drawer-wrap.open .rd-drawer { transform: none; }
+.rd-dr-head { display: flex; align-items: center; gap: 8px; padding: 8px 4px 8px 16px; border-bottom: 1px solid var(--line); flex: none; }
+.rd-dr-head > div { flex: 1; min-width: 0; }
+.rd-dr-list { flex: 1; overflow-y: auto; overscroll-behavior: contain; padding-bottom: var(--sb); }
+.rd-dr-ch { position: relative; display: block; width: 100%; text-align: left; padding: 12px 40px 12px 16px; border: 0; border-bottom: 1px solid var(--line); background: none; color: var(--text); font: inherit; cursor: pointer; }
+.rd-dr-ch:active { background: rgba(255,255,255,.06); }
+.rd-dr-ch.on { background: rgba(255,106,61,.14); box-shadow: inset 3px 0 0 var(--accent); }
+.rd-dr-ch.on .rd-dr-t { color: var(--accent); }
+.rd-dr-ch.read { opacity: .55; }
+.rd-dr-t { display: block; font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rd-dr-s { display: block; margin-top: 2px; font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rd-dr-ok { position: absolute; right: 14px; top: 50%; transform: translateY(-50%); color: var(--ok); font-weight: 700; }
 .rd-sheet .sheet { color: var(--text); }
 
 /* Traduction */
