@@ -188,6 +188,15 @@ try {
     assert.equal(await A.page.evaluate(async () => (await MR.library.get('mangadex:a')).newCount), 0);
   });
 
+  await test('avis publics : identité anonyme et pseudo partagés, rien n’est perdu', async () => {
+    const put = (d, who) => d.page.evaluate((w) => MR.kv.set('who', w), who);
+    const get = (d) => d.page.evaluate(() => MR.kv.get('who'));
+    await put(A, { ids: { u1: { token: 't1', at: 1 } }, name: 'Léa', nameAt: 5 });
+    await put(B, { ids: { u2: { token: 't2', at: 2 } }, name: 'Lili', nameAt: 9 });
+    for (const d of [A, B, A]) { await d.page.evaluate(() => MR.onDataChange()); await d.sync(); }
+    for (const d of [A, B]) assert.deepEqual(await get(d), { ids: { u1: { token: 't1', at: 1 }, u2: { token: 't2', at: 2 } }, name: 'Lili', nameAt: 9 });
+  });
+
   await test('deux fichiers créés en même temps : réunis en un seul', async () => {
     const extra = { v: 1, lib: {}, hist: { 'mangadex:z': { key: 'mangadex:z', title: 'Z', chapterId: 'c1', at: Date.now() } }, prog: {}, tombs: {} };
     drive.files.push({ id: 'double', body: JSON.stringify(extra) });

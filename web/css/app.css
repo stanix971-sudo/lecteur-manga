@@ -45,7 +45,7 @@ svg { width: 24px; height: 24px; fill: currentColor; flex: none; }
 #tabs a.on { color: var(--accent); }
 #tabs a svg { width: 22px; height: 22px; }
 .dot { position: absolute; top: 3px; left: calc(50% + 6px); min-width: 17px; height: 17px; padding: 0 4px; border-radius: 9px; background: var(--accent); color: #fff; font-size: 10px; line-height: 17px; text-align: center; font-weight: 700; }
-body[data-view="manga"] #tabs { display: none; }
+body:is([data-view="manga"], [data-view="reviews"], [data-view="moderation"]) #tabs { display: none; }
 
 .icon-btn { width: 44px; height: 44px; display: inline-grid; place-items: center; border: 0; background: none; border-radius: 50%; cursor: pointer; }
 .icon-btn:active { background: rgba(255,255,255,.08); }
@@ -142,6 +142,28 @@ textarea { height: auto; padding: 10px; font-size: 12px; font-family: ui-monospa
 .ch.read .ch-mark { color: var(--ok); }
 .ch-mark { color: #4a4e57; }
 .new { font-size: 10px; background: var(--accent); color: #fff; padding: 1px 5px; border-radius: 4px; vertical-align: 2px; }
+
+/* Avis publics */
+.rv-link { display: flex; align-items: center; justify-content: space-between; min-height: 46px; margin: 10px 0 4px; padding: 0 14px; background: var(--bg2); border: 1px solid var(--line); border-radius: 10px; font-size: 14px; }
+.rv-star svg { width: 18px; height: 18px; color: #ffc24b; vertical-align: -3px; }
+.rv-title { margin: 16px 0 2px; font-size: 18px; }
+.rv-sum { margin: 0 0 12px; font-size: 18px; }
+.rv { padding: 10px 0 12px; border-bottom: 1px solid var(--line); }
+.rv-head { display: flex; align-items: center; gap: 10px; min-height: 44px; }
+.rv-head b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rv-head .icon-btn { margin-left: auto; margin-right: -10px; color: var(--muted); }
+.rv-head .icon-btn svg { width: 20px; height: 20px; }
+.rv-text { margin: 0 0 6px; font-size: 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.rv-stars { display: inline-flex; flex: none; }
+.rv-stars i, .stars button { color: #4a4e57; }
+.rv-stars i.on, .stars button.on { color: #ffc24b; }
+.rv-stars svg { display: block; width: 16px; height: 16px; }
+.stars { display: flex; justify-content: center; }
+.stars button { width: 52px; height: 52px; display: grid; place-items: center; padding: 0; border: 0; background: none; cursor: pointer; }
+.stars svg { width: 34px; height: 34px; }
+.rv-field { display: block; margin-top: 10px; font-size: 13px; color: var(--muted); }
+.rv-field input, .rv-field textarea { display: block; width: 100%; margin-top: 4px; padding: 10px 14px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); color: var(--text); font: inherit; font-size: 16px; outline: none; }
+.rv-field :focus { border-color: var(--accent); }
 
 /* Réglages */
 .card-box { background: var(--bg2); border: 1px solid var(--line); border-radius: var(--radius); padding: 6px 14px 14px; }

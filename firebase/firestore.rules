@@ -1,0 +1,78 @@
+rules_version = '2';
+// Droits sur les avis publics de Lecteur Manga. À coller dans la console Firebase :
+// Firestore Database > Règles > Publier.
+service cloud.firestore {
+  match /databases/{db}/documents {
+    function me() { return request.auth.uid; }
+    function isAdmin() {
+      return request.auth != null && exists(/databases/$(db)/documents/admins/$(me()));
+    }
+    // Compte anonyme non bloqué, au plus un envoi toutes les 10 secondes (voir users).
+    function canWrite() {
+      return request.auth != null
+        && !exists(/databases/$(db)/documents/bans/$(me()))
+        && getAfter(/databases/$(db)/documents/users/$(me())).data.lastAt == request.time;
+    }
+
+    match /mangas/{manga}/reviews/{uid} {
+      function reportId() { return manga + '~' + uid + '~' + me(); }
+      function valid(d) {
+        return d.keys().hasOnly(['name', 'score', 'text', 'reports', 'createdAt', 'updatedAt'])
+          && d.name is string && d.name.matches('[^@/<>\\n]{2,20}')
+          && d.score is int && d.score >= 0 && d.score <= 5
+          && d.text is string && d.text.size() <= 1000
+          && (d.score > 0 || d.text.size() > 0)
+          && !d.text.lower().matches('(?s).*(https?:|www\\.).*')
+          && !d.name.lower().matches('.*www\\..*')
+          && d.updatedAt == request.time;
+      }
+      function changed() { return request.resource.data.diff(resource.data).affectedKeys(); }
+
+      allow read: if true;
+      // Un seul avis par personne et par série : l'identifiant du document est celui de l'auteur.
+      allow create: if canWrite() && uid == me() && valid(request.resource.data)
+        && request.resource.data.reports == 0 && request.resource.data.createdAt == request.time;
+      allow update: if (canWrite() && uid == me() && valid(request.resource.data)
+            && changed().hasOnly(['name', 'score', 'text', 'updatedAt']))
+        // Signalement : +1, accompagné d'un document reports au nom de la personne qui signale.
+        || (canWrite() && uid != me() && changed().hasOnly(['reports'])
+            && request.resource.data.reports == resource.data.reports + 1
+            && !exists(/databases/$(db)/documents/reports/$(reportId()))
+            && existsAfter(/databases/$(db)/documents/reports/$(reportId())))
+        // Modération : remet le compteur à zéro.
+        || (isAdmin() && changed().hasOnly(['reports']) && request.resource.data.reports == 0);
+      allow delete: if request.auth != null && (uid == me() || isAdmin());
+    }
+
+    match /reports/{id} {
+      function target(d) { return get(/databases/$(db)/documents/mangas/$(id.split('~')[0])/reviews/$(d.author)).data; }
+      allow read, delete: if isAdmin();
+      allow create: if canWrite()
+        && request.resource.data.keys().hasOnly(['manga', 'title', 'author', 'name', 'score', 'text', 'reason', 'at'])
+        && request.resource.data.author is string
+        && id.matches('[^~]+~[^~]+~[^~]+')
+        && id.split('~')[1] == request.resource.data.author
+        && id.split('~')[2] == me()
+        && request.resource.data.manga is string && request.resource.data.manga.size() <= 500
+        && request.resource.data.title is string && request.resource.data.title.size() <= 200
+        && request.resource.data.reason in ['haine', 'spam', 'spoiler', 'illegal']
+        && request.resource.data.at == request.time
+        // Le texte signalé est bien celui de l'avis.
+        && request.resource.data.text == target(request.resource.data).text
+        && request.resource.data.name == target(request.resource.data).name
+        && request.resource.data.score == target(request.resource.data).score;
+    }
+
+    match /users/{uid} {
+      allow create: if request.auth != null && uid == me()
+        && request.resource.data.keys().hasOnly(['lastAt']) && request.resource.data.lastAt == request.time;
+      allow update: if request.auth != null && uid == me()
+        && request.resource.data.keys().hasOnly(['lastAt']) && request.resource.data.lastAt == request.time
+        && request.time > resource.data.lastAt + duration.value(10, 's');
+    }
+
+    // Le créateur s'ajoute lui-même dans la console : personne ne peut le faire depuis l'app.
+    match /admins/{uid} { allow get: if request.auth != null && uid == me(); }
+    match /bans/{uid} { allow read, create, update, delete: if isAdmin(); }
+  }
+}

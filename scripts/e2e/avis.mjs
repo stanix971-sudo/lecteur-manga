@@ -1,0 +1,235 @@
+// Test des avis publics : l'app réelle et les vraies règles (firebase/firestore.rules) sur l'émulateur Firestore.
+// EMULATOR_JAR = chemin de cloud-firestore-emulator-v1.19.8.jar (Java 11 ou plus ; les versions récentes demandent Java 25), puis npm run test:avis.
+import { chromium } from 'playwright';
+import { spawn } from 'node:child_process';
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import assert from 'node:assert/strict';
+
+const PORT = 8085;
+const EMU = `http://127.0.0.1:${PORT}`;
+const emulator = spawn('java', ['-jar', process.env.EMULATOR_JAR, '--host', '127.0.0.1', '--port', String(PORT), '--rules', 'firebase/firestore.rules'], { stdio: ['ignore', 'pipe', 'pipe'] });
+let log = '';
+emulator.stdout.on('data', (d) => { log += d; });
+emulator.stderr.on('data', (d) => { log += d; });
+
+const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css' };
+const server = http.createServer((q, r) => {
+  const f = path.join('web', q.url.split('?')[0] === '/' ? 'index.html' : q.url.split('?')[0]);
+  if (!fs.existsSync(f)) return r.writeHead(404).end();
+  r.writeHead(200, { 'Content-Type': types[path.extname(f)] || 'application/octet-stream' }).end(fs.readFileSync(f));
+}).listen(0);
+const base = `http://localhost:${server.address().port}/`;
+
+// Jeton non signé, accepté par l'émulateur.
+const b64 = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
+const token = (uid) => `${b64({ alg: 'none', typ: 'JWT' })}.${b64({ sub: uid, user_id: uid, aud: 'essai', iss: 'https://securetoken.google.com/essai', iat: 1, exp: 9999999999, firebase: { sign_in_provider: 'anonymous', identities: {} } })}.`;
+const docs = `${EMU}/v1/projects/essai/databases/(default)/documents`;
+const owner = (p, method = 'GET', body) => fetch(`${docs}/${p}`, { method, headers: { Authorization: 'Bearer owner', 'Content-Type': 'application/json' }, body: body && JSON.stringify(body) });
+const as = (uid, writes) => fetch(`${docs}:commit`, { method: 'POST', headers: { Authorization: 'Bearer ' + token(uid), 'Content-Type': 'application/json' }, body: JSON.stringify({ writes }) }).then((r) => r.status);
+// Oublie le dernier envoi, pour ne pas attendre 10 s entre deux étapes.
+const calm = (uid) => owner('users/' + uid, 'DELETE');
+
+const browser = await chromium.launch();
+const errors = [];
+let people = 0;
+async function person() {
+  const uid = 'p' + ++people;
+  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 });
+  await ctx.addInitScript(() => { window.MR = { firebase: { project: 'essai', key: 'cle' } }; });
+  await ctx.route('https://firestore.googleapis.com/**', async (route) => {
+    const q = route.request();
+    if (q.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*', 'Access-Control-Allow-Methods': '*' } });
+    const h = { 'Content-Type': 'application/json' };
+    if (q.headers().authorization) h.Authorization = q.headers().authorization;
+    const r = await fetch(q.url().replace('https://firestore.googleapis.com', EMU), { method: q.method(), headers: h, body: q.postData() || undefined });
+    return route.fulfill({ status: r.status, headers: { 'Access-Control-Allow-Origin': '*' }, contentType: 'application/json', body: await r.text() });
+  });
+  const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*' };
+  await ctx.route('https://identitytoolkit.googleapis.com/**', (r) => r.fulfill({ headers: cors, json: { localId: uid, idToken: token(uid), refreshToken: 'r-' + uid, expiresIn: '3600' } }));
+  await ctx.route('https://securetoken.googleapis.com/**', (r) => r.fulfill({ headers: cors, json: { user_id: uid, id_token: token(uid), refresh_token: 'r-' + uid, expires_in: '3600' } }));
+  const page = await ctx.newPage();
+  page.on('pageerror', (e) => errors.push(uid + ' : ' + e.message));
+  page.setDefaultTimeout(8000);
+  await page.goto(base + '#/historique');
+  await page.waitForFunction(() => window.MR && MR.sync);
+  await page.evaluate(() => {
+    Object.assign(MR.sources.mangadex, {
+      manga: async (id) => ({ key: 'mangadex:' + id, source: 'mangadex', id, title: 'Série ' + id, cover: '', description: 'Résumé.', origLang: 'ja', tags: ['Action'], authors: ['Autrice'] }),
+      chapters: async () => [1, 2, 3].map((n) => ({ id: 'c' + n, n, num: String(n), label: 'Chapitre ' + n, shortLabel: 'Ch. ' + n, lang: 'fr' })),
+    });
+  });
+  const go = async (h) => { await page.evaluate(() => { location.hash = '#/historique'; }); await page.waitForTimeout(150); await page.evaluate((x) => { location.hash = x; }, h); };
+  const reviews = async () => { await go('#/avis/mangadex/a%2Fb'); await page.waitForSelector('.rv-sum'); };
+  const publish = async (name, score, text) => {
+    await page.click('#rv-edit');
+    if (score) await page.click(`.sheet [data-score="${score}"]`);
+    await page.fill('#rv-name', name);
+    await page.fill('#rv-text', text);
+    await page.click('#rv-send');
+  };
+  const toast = (re) => page.waitForFunction((s) => new RegExp(s).test(document.querySelector('#toast').textContent) && !document.querySelector('#toast').hidden, re.source);
+  return { uid, page, go, reviews, publish, toast };
+}
+const shot = (d, n) => process.env.SHOTS && d.page.screenshot({ path: `${process.env.SHOTS}/${n}.png` });
+let count = 0;
+async function test(name, fn) {
+  try { await fn(); count++; console.log('OK    ' + name); } catch (e) { console.log('ÉCHEC ' + name); throw e; }
+}
+const M = 'mangadex%3Aa%2Fb'; // la série « a/b » : son identifiant contient un « / »
+const review = (uid) => `mangas/${encodeURIComponent(M)}/reviews/${uid}`;
+const name = (uid) => `projects/essai/databases/(default)/documents/mangas/${M}/reviews/${uid}`;
+const time = (fieldPath) => ({ fieldPath, setToServerValue: 'REQUEST_TIME' });
+const stamp = (uid) => ({ update: { name: `projects/essai/databases/(default)/documents/users/${uid}`, fields: {} }, updateTransforms: [time('lastAt')] });
+const raw = (uid, f, target = uid) => [{ update: { name: name(target), fields: { name: { stringValue: f.name ?? 'Test' }, score: { integerValue: String(f.score ?? 3) }, text: { stringValue: f.text ?? '' }, reports: { integerValue: String(f.reports ?? 0) }, ...f.extra } }, updateTransforms: [time('createdAt'), time('updatedAt')] }, stamp(uid)];
+
+try {
+  for (let i = 0; ; i++) {
+    if (await fetch(EMU).then(() => true, () => false)) break;
+    if (i > 100 || emulator.exitCode !== null) throw new Error('émulateur non démarré\n' + log);
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  const A = await person();
+  const B = await person();
+
+  await test('sans avis : page vide, lecture sans créer de compte', async () => {
+    await A.reviews();
+    await A.page.waitForSelector('text=Sois le premier');
+    assert.deepEqual(await A.page.evaluate(() => MR.reviews.myIds()), []);
+  });
+  await test('publier : refus clairs, brouillon gardé, puis visible par une autre personne', async () => {
+    await A.publish('Léa', 4, 'Regarde www.spam.com');
+    await A.toast(/liens/);
+    await A.page.fill('#rv-text', 'Très bon <b>début</b>\nÀ suivre');
+    await A.page.click('.sheet-wrap', { position: { x: 5, y: 5 } });
+    await A.page.click('#rv-edit');
+    assert.equal(await A.page.inputValue('#rv-text'), 'Très bon <b>début</b>\nÀ suivre');
+    await shot(A, 'formulaire');
+    await A.page.click('#rv-send');
+    await A.page.waitForSelector('.rv-mine');
+    await B.reviews();
+    assert.equal(await B.page.textContent('.rv .rv-text'), 'Très bon <b>début</b>\nÀ suivre');
+    assert.match(await B.page.textContent('.rv-sum'), /4,0.*1 note/s);
+  });
+  await test('moyenne, et résumé sur la fiche', async () => {
+    await B.publish('Max', 1, '');
+    await B.page.waitForSelector('.rv-mine');
+    assert.match(await B.page.textContent('.rv-sum'), /2,5.*2 notes/s);
+    await shot(B, 'avis');
+    await B.go('#/manga/mangadex/a%2Fb');
+    await B.page.waitForSelector('#rv-sum:has-text("2,5")');
+    await B.page.waitForSelector('.ch-link');
+    await shot(B, 'fiche');
+  });
+  await test('deux envois trop rapprochés : refusés par le serveur', async () => {
+    await A.reviews();
+    await A.publish('Léa', 0, 'encore');
+    await A.toast(/Attends quelques secondes/);
+    await calm(A.uid);
+    await A.page.click('#rv-send');
+    await A.page.waitForSelector('.rv-mine:has-text("encore")');
+  });
+  await test('règles : impossible de tricher en contournant l’app', async () => {
+    for (const [label, uid, writes] of [
+      ['au nom d’un autre', 'x', raw('x', {}, 'autre')],
+      ['note 6', 'x', raw('x', { score: 6 })],
+      ['avis vide', 'x', raw('x', { score: 0 })],
+      ['lien', 'x', raw('x', { text: 'a\nHTTPS://x.y' })],
+      ['texte trop long', 'x', raw('x', { text: 'a'.repeat(1001) })],
+      ['e-mail en pseudo', 'x', raw('x', { name: 'a@b.fr' })],
+      ['champ en plus', 'x', raw('x', { extra: { email: { stringValue: 'a' } } })],
+      ['compteur truqué', 'x', raw('x', { reports: -5 })],
+      ['sans délai', 'x', raw('x', {}).slice(0, 1)],
+      ['effacer l’avis d’un autre', 'x', [{ delete: name(A.uid) }]],
+      ['signaler sans motif', 'x', [{ transform: { document: name(A.uid), fieldTransforms: [{ fieldPath: 'reports', increment: { integerValue: '1' } }] } }, stamp('x')]],
+      ['devenir modérateur', 'x', [{ update: { name: 'projects/essai/databases/(default)/documents/admins/x', fields: {} } }]],
+    ]) assert.equal(await as(uid, writes), 403, label);
+    assert.equal(await as('x', raw('x', {})), 200, 'avis normal');
+    await owner(review('x'), 'DELETE');
+    const r = await fetch(`${docs}/reports`, { headers: { Authorization: 'Bearer ' + token('x') } });
+    assert.equal(r.status, 403, 'lire les signalements');
+  });
+
+  const signal = async (d) => {
+    await d.reviews();
+    await d.page.click(`[data-report="${A.uid}"]`);
+    await d.page.click('.sheet-opt:has-text("Spam")');
+    await d.toast(/signalé/);
+  };
+  await test('signalement : caché chez moi, puis chez tous au troisième', async () => {
+    await calm(B.uid);
+    await signal(B);
+    assert.equal(await B.page.locator(`[data-report="${A.uid}"]`).count(), 0);
+    const C = await person();
+    await signal(C);
+    const E = await person();
+    await E.reviews();
+    assert.equal(await E.page.locator(`[data-report="${A.uid}"]`).count(), 1);
+    await signal(E);
+    const F = await person();
+    await F.reviews();
+    assert.equal(await F.page.locator(`[data-report="${A.uid}"]`).count(), 0);
+  });
+  const mod = await person();
+  await test('modération : réservée au créateur, garder un avis', async () => {
+    await mod.go('#/moderation');
+    await mod.page.waitForSelector('#rv-id');
+    assert.equal(await mod.page.textContent('#rv-id'), mod.uid);
+    await owner(`admins?documentId=${mod.uid}`, 'POST', { fields: {} });
+    await mod.go('#/moderation');
+    await mod.page.waitForSelector('text=3 signalements : Spam ou publicité');
+    await shot(mod, 'moderation');
+    await mod.page.click('[data-mod=keep]');
+    await mod.page.waitForSelector('text=Aucun avis signalé');
+    assert.equal((await (await owner(review(A.uid))).json()).fields.reports.integerValue, '0');
+  });
+  await test('modération : supprimer et bloquer l’auteur', async () => {
+    const G = await person();
+    await signal(G);
+    await mod.go('#/moderation');
+    await mod.page.click('[data-mod=ban]');
+    await mod.page.waitForSelector('text=Aucun avis signalé');
+    assert.equal((await owner(review(A.uid))).status, 404);
+    await calm(A.uid);
+    await A.reviews();
+    await A.publish('Léa', 5, 'de retour');
+    await A.toast(/refusé/);
+  });
+  await test('avis déjà supprimé par son auteur : « Garder » efface quand même le signalement', async () => {
+    const G = await person();
+    await G.reviews();
+    await G.page.click(`[data-report="${B.uid}"]`);
+    await G.page.click('.sheet-opt >> nth=0');
+    await G.toast(/signalé/);
+    await B.reviews();
+    await B.page.click('#rv-del');
+    await B.page.click('.sheet-opt >> nth=0');
+    await B.page.waitForSelector('.rv-mine', { state: 'detached' });
+    assert.equal((await owner(review(B.uid))).status, 404);
+    await mod.go('#/moderation');
+    await mod.page.click('[data-mod=keep]');
+    await mod.page.waitForSelector('text=Aucun avis signalé');
+  });
+  await test('plus de 30 avis : « Afficher plus »', async () => {
+    for (let i = 0; i < 35; i++) assert.equal(await as('n' + i, raw('n' + i, { name: 'Lecteur ' + i, text: 'Avis ' + i })), 200);
+    await B.reviews();
+    assert.equal(await B.page.locator('.rv').count(), 30);
+    await B.page.click('#rv-more');
+    await B.page.waitForFunction(() => document.querySelectorAll('.rv').length === 35);
+    assert.equal(await B.page.locator('#rv-more').count(), 0);
+  });
+  await test('sans configuration : aucune trace des avis', async () => {
+    const page = await browser.newPage();
+    await page.addInitScript(() => { window.MR = { firebase: { project: '', key: '' } }; });
+    await page.goto(base + '#/reglages');
+    await page.waitForSelector('#btn-cache');
+    assert.equal(await page.locator('text=Modération des avis').count(), 0);
+  });
+  assert.deepEqual(errors, []);
+  console.log(`\n${count} tests réussis`);
+} finally {
+  await browser.close();
+  server.close();
+  emulator.kill();
+}

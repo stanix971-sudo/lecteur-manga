@@ -104,6 +104,8 @@
     sort: '<svg viewBox="0 0 24 24"><path d="M3 18h6v-2H3zM3 6v2h18V6zm0 7h12v-2H3z"/></svg>',
     web: '<svg viewBox="0 0 24 24"><path d="M14 3v2h3.6l-9.8 9.8 1.4 1.4L19 6.4V10h2V3zm5 16H5V5h7V3H5a2 2 0 0 0-2 2v14c0 1.1.9 2 2 2h14a2 2 0 0 0 2-2v-7h-2z"/></svg>',
     check: '<svg viewBox="0 0 24 24"><path d="M9 16.2 4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4z"/></svg>',
+    star: '<svg viewBox="0 0 24 24"><path d="M12 17.3 18.2 21l-1.6-7L22 9.2l-7.2-.6L12 2 9.2 8.6 2 9.2 7.4 14l-1.6 7z"/></svg>',
+    flag: '<svg viewBox="0 0 24 24"><path d="M14.4 6 14 4H5v17h2v-7h5.6l.4 2h7V6z"/></svg>',
     trash: '<svg viewBox="0 0 24 24"><path d="M6 19c0 1.1.9 2 2 2h8a2 2 0 0 0 2-2V7H6zM19 4h-3.5l-1-1h-5l-1 1H5v2h14z"/></svg>',
   };
 
@@ -543,6 +545,7 @@
           <label class="set-col"><span>Proxy (navigateur uniquement, avancé)<small>Ex. https://mon-proxy.exemple/?url={url}</small></span><input type="url" data-set="proxy" value="${esc(s.proxy)}" placeholder="Aucun"></label>`}
         <button class="btn block" id="btn-backup">Sauvegarder / restaurer mes données</button>
         <button class="btn block" id="btn-cache">Vider le cache des images</button>
+        ${MR.reviews.enabled ? '<a class="btn block" href="#/moderation">Modération des avis</a>' : ''}
         <p class="muted small center">Contenus fournis par MangaDex. Le site se met à jour automatiquement depuis GitHub.</p>
       </div>`;
 
@@ -710,7 +713,7 @@
     for (const k of keys) data[k] = await MR.kv.get(k);
     const json = JSON.stringify({ app: 'lecteur-manga', v: 1, data });
     modal(`<h3>Sauvegarde</h3>
-      <p class="muted small">Copie ce texte et garde-le (notes, mail…). Pour restaurer, colle une sauvegarde puis appuie sur Restaurer.</p>
+      <p class="muted small">Copie ce texte et garde-le (notes, mail…), sans le partager : il permet de modifier tes avis. Pour restaurer, colle une sauvegarde puis appuie sur Restaurer.</p>
       <textarea id="bk" rows="8">${esc(json)}</textarea>
       <div class="row-actions"><button class="btn" id="bk-copy">Copier</button><button class="btn primary" id="bk-restore">Restaurer</button></div>`);
     $('#bk-copy').onclick = async () => {
@@ -768,13 +771,20 @@
         <button class="btn" id="btn-follow" disabled>…</button>
         <button class="btn primary" id="btn-read" disabled>Lire</button>
       </div>
+      ${MR.reviews.enabled ? `<a class="rv-link" href="#/avis/${m.source}/${enc(m.id)}"><span id="rv-sum">Avis</span><span class="muted">Voir les avis</span></a>` : ''}
       ${m.tags && m.tags.length ? `<div class="chips wrap tags">${m.tags.slice(0, 12).map((t) => `<span class="chip sm">${esc(t)}</span>`).join('')}</div>` : ''}
       ${m.description ? `<div class="desc clamp" id="desc">${esc(m.description).replace(/\n/g, '<br>')}</div>` : ''}
       <div id="chapters">${full ? '<div class="spinner"></div>' : ''}</div>`;
     hydrate();
     const d = $('#desc');
     if (d) d.onclick = () => d.classList.toggle('clamp');
-    if (full) setupFollow(m);
+    if (full) {
+      setupFollow(m);
+      if (MR.reviews.enabled) MR.reviews.summary(m.key).then((s) => {
+        const el = $('#rv-sum');
+        if (el && route().id === m.id) el.innerHTML = s.count ? rating(s) : 'Pas encore de note';
+      }).catch(() => {});
+    }
   }
 
   async function setupFollow(m) {
@@ -893,6 +903,154 @@
     render();
   }
 
+  // ---------- Avis publics ----------
+  const rating = (s) => `<span class="rv-star">${ICON.star}</span> <b>${s.avg.toFixed(1).replace('.', ',')}</b> <span class="muted small">${s.count} note${s.count > 1 ? 's' : ''}</span>`;
+  const stars = (n) => `<span class="rv-stars" role="img" aria-label="${n} sur 5">${[1, 2, 3, 4, 5].map((i) => `<i class="${i <= n ? 'on' : ''}">${ICON.star}</i>`).join('')}</span>`;
+  const reviewError = (e) => (e && e.message && e.constructor.name === 'ReviewError' ? e.message : (console.error('avis', e), 'Action impossible. Réessaie plus tard.'));
+
+  async function viewReviews(srcId, id) {
+    const key = MR.key(srcId, id);
+    const g = setTop('Avis', '', true);
+    view.innerHTML = '<div class="spinner"></div>';
+    let title, sum, list, mine, myIds, reported;
+    try {
+      [title, sum, list, mine, myIds, reported] = await Promise.all([
+        getManga(srcId, id).then((m) => m.title).catch(() => ''),
+        MR.reviews.summary(key), MR.reviews.list(key), MR.reviews.mine(key), MR.reviews.myIds(), MR.reviews.reported(),
+      ]);
+    } catch (e) {
+      if (g !== viewGen) return;
+      view.innerHTML = `<div class="empty"><p>${esc(reviewError(e))}</p><button class="btn" id="rv-retry">Réessayer</button></div>`;
+      $('#rv-retry').onclick = () => viewReviews(srcId, id);
+      return;
+    }
+    if (g !== viewGen) return;
+    const reload = () => { if (g === viewGen) viewReviews(srcId, id); };
+    let more = list.length === MR.reviews.PAGE;
+
+    function paint() {
+      const others = list.filter((r) => !myIds.includes(r.uid) && !reported.includes(r.path) && r.reports < MR.reviews.HIDE_AT);
+      view.innerHTML = `
+        <h2 class="rv-title">${esc(title)}</h2>
+        <p class="rv-sum">${sum.count ? rating(sum) : '<span class="muted">Pas encore de note</span>'}</p>
+        ${mine
+          ? `<div class="card-box rv-mine"><div class="rv-head"><b>Mon avis</b>${mine.score ? stars(mine.score) : ''}</div>
+              ${mine.text ? `<p class="rv-text">${esc(mine.text)}</p>` : ''}
+              ${mine.reports >= MR.reviews.HIDE_AT ? '<p class="muted small">Masqué après plusieurs signalements, en attente de vérification.</p>' : ''}
+              <div class="row-actions"><button class="btn small" id="rv-del">Supprimer</button><button class="btn small" id="rv-edit">Modifier</button></div></div>`
+          : '<button class="btn primary block" id="rv-edit">Donner mon avis</button>'}
+        <div class="list">${others.map((r) => `<div class="rv">
+            <div class="rv-head"><b>${esc(r.name)}</b>${r.score ? stars(r.score) : ''}
+              <button class="icon-btn" data-report="${esc(r.uid)}" aria-label="Signaler l'avis de ${esc(r.name)}">${ICON.flag}</button></div>
+            ${r.text ? `<p class="rv-text">${esc(r.text)}</p>` : ''}
+            <span class="muted small">${ago(Date.parse(r.updatedAt))}</span></div>`).join('')}</div>
+        ${!others.length && !more ? `<div class="empty"><p class="muted">${mine ? "Personne d'autre n'a donné son avis." : 'Sois le premier à donner ton avis.'}</p></div>` : ''}
+        ${more ? '<button class="btn block" id="rv-more">Afficher plus</button>' : ''}`;
+      $('#rv-edit').onclick = () => reviewDialog(key, mine, reload);
+      if (mine) $('#rv-del').onclick = () => sheet('Supprimer mon avis ?', [
+        { label: 'Supprimer', onClick: async () => { try { await MR.reviews.remove(mine); toast('Avis supprimé.'); reload(); } catch (e) { toast(reviewError(e)); } } },
+        { label: 'Annuler', onClick: () => {} },
+      ]);
+      $$('[data-report]').forEach((b) => (b.onclick = () => {
+        const r = list.find((x) => x.uid === b.dataset.report);
+        const send = (reason) => async () => {
+          try {
+            await MR.reviews.report(key, title, r, reason);
+            reported.push(r.path);
+            toast('Merci, avis signalé.');
+            if (g === viewGen) paint();
+          } catch (e) { toast(reviewError(e)); }
+        };
+        sheet('Pourquoi signaler cet avis ?', Object.entries(REASONS).map(([k, label]) => ({ label, onClick: send(k) })));
+      }));
+      const btn = $('#rv-more');
+      if (btn) btn.onclick = async () => {
+        btn.disabled = true;
+        try {
+          const next = await MR.reviews.list(key, list[list.length - 1].updatedAt);
+          if (g !== viewGen) return;
+          list = list.concat(next);
+          more = next.length === MR.reviews.PAGE;
+          paint();
+        } catch (e) { toast(reviewError(e)); btn.disabled = false; }
+      };
+    }
+    paint();
+  }
+  const REASONS = { haine: 'Insulte ou haine', spam: 'Spam ou publicité', spoiler: 'Révèle l’histoire', illegal: 'Contenu illégal' };
+
+  const reviewDrafts = new Map(); // avis en cours d'écriture, gardé si la fenêtre se ferme par erreur
+  async function reviewDialog(key, mine, onDone) {
+    const d = Object.assign({ name: await MR.reviews.name(), score: 0, text: '' }, mine && { name: mine.name, score: mine.score, text: mine.text }, reviewDrafts.get(key));
+    modal(`<h3>Mon avis</h3>
+      <div class="stars" role="group" aria-label="Ma note">${[1, 2, 3, 4, 5].map((n) => `<button data-score="${n}" aria-label="${n} sur 5">${ICON.star}</button>`).join('')}</div>
+      <label class="rv-field">Pseudo<input type="text" id="rv-name" maxlength="${MR.reviews.LIMITS.name}" autocomplete="off" value="${esc(d.name)}"></label>
+      <label class="rv-field">Commentaire<textarea id="rv-text" rows="5" maxlength="${MR.reviews.LIMITS.text}" placeholder="Facultatif">${esc(d.text)}</textarea></label>
+      <p class="muted small">Ton pseudo, ta note et ton commentaire seront visibles par tous. Évite ton vrai nom.</p>
+      <button class="btn primary block" id="rv-send">Publier</button>`, 'Annuler');
+    const wrap = $('#rv-send').closest('.sheet-wrap');
+    const keep = () => reviewDrafts.set(key, d);
+    const paint = () => $$('[data-score]', wrap).forEach((b) => { b.classList.toggle('on', +b.dataset.score <= d.score); b.setAttribute('aria-pressed', +b.dataset.score === d.score); });
+    paint();
+    // Retoucher la note choisie la retire.
+    $$('[data-score]', wrap).forEach((b) => (b.onclick = () => { const n = +b.dataset.score; d.score = n === d.score ? 0 : n; keep(); paint(); }));
+    $('#rv-name').oninput = (e) => { d.name = e.target.value; keep(); };
+    $('#rv-text').oninput = (e) => { d.text = e.target.value; keep(); };
+    $('[data-close]', wrap).addEventListener('click', () => reviewDrafts.delete(key));
+    $('#rv-send').onclick = async (e) => {
+      const btn = e.currentTarget;
+      const r = { name: d.name.trim(), score: d.score, text: d.text.trim() };
+      const problem = MR.reviews.check(r);
+      if (problem) return toast(problem);
+      btn.disabled = true;
+      try {
+        await MR.reviews.publish(key, r, mine);
+        reviewDrafts.delete(key);
+        wrap.remove();
+        toast('Avis publié.');
+        onDone();
+      } catch (err) { toast(reviewError(err)); btn.disabled = false; }
+    };
+  }
+
+  // Avis signalés, pour le créateur de l'app.
+  async function viewModeration() {
+    const g = setTop('Avis signalés', '', true);
+    view.innerHTML = '<div class="spinner"></div>';
+    let items;
+    try {
+      const id = await MR.reviews.id();
+      const admin = await MR.reviews.isAdmin();
+      if (g !== viewGen) return;
+      if (!admin) {
+        view.innerHTML = `<div class="empty"><p>Réservé au créateur de l'app.</p><p class="muted small">Identifiant de cet appareil :<br><b id="rv-id">${esc(id)}</b></p><button class="btn" id="rv-copy">Copier</button></div>`;
+        $('#rv-copy').onclick = async () => { try { await navigator.clipboard.writeText(id); toast('Copié !'); } catch (e) { toast('Copie impossible.'); } };
+        return;
+      }
+      items = await MR.reviews.reports();
+    } catch (e) {
+      if (g === viewGen) view.innerHTML = `<div class="empty"><p>${esc(reviewError(e))}</p></div>`;
+      return;
+    }
+    if (g !== viewGen) return;
+    view.innerHTML = items.length
+      ? `<div class="list">${items.map((r, i) => `<div class="rv">
+          <div class="rv-head"><b>${esc(r.name)}</b>${r.score ? stars(r.score) : ''}</div>
+          <span class="muted small">${esc(r.title)}</span>
+          ${r.text ? `<p class="rv-text">${esc(r.text)}</p>` : ''}
+          <p class="small sync-err">${r.reasons.length} signalement${r.reasons.length > 1 ? 's' : ''} : ${esc([...new Set(r.reasons)].map((x) => REASONS[x] || x).join(', '))}</p>
+          <div class="row-actions"><button class="btn small" data-mod="keep" data-i="${i}">Garder</button><button class="btn small" data-mod="delete" data-i="${i}">Supprimer</button><button class="btn small" data-mod="ban" data-i="${i}">Supprimer et bloquer</button></div></div>`).join('')}</div>`
+      : '<div class="empty"><p>Aucun avis signalé.</p></div>';
+    $$('[data-mod]').forEach((b) => (b.onclick = async () => {
+      b.disabled = true;
+      try {
+        await MR.reviews.moderate(items[b.dataset.i], b.dataset.mod);
+        toast({ keep: 'Avis gardé.', delete: 'Avis supprimé.', ban: 'Avis supprimé, auteur bloqué.' }[b.dataset.mod]);
+        if (g === viewGen) viewModeration();
+      } catch (e) { toast(reviewError(e)); b.disabled = false; }
+    }));
+  }
+
   // ---------- Feuilles / modales ----------
   function sheet(title, options) {
     const el = document.createElement('div');
@@ -966,6 +1124,8 @@
       case 'historique': return { name: 'history' };
       case 'reglages': return { name: 'settings' };
       case 'manga': return { name: 'manga', src: parts[1], id: parts[2] };
+      case 'avis': return { name: MR.reviews.enabled ? 'reviews' : 'library', src: parts[1], id: parts[2] };
+      case 'moderation': return { name: MR.reviews.enabled ? 'moderation' : 'library' };
       case 'lire': return { name: 'reader', src: parts[1], id: parts[2], chapterId: parts[3], page: params.get('p') };
       default: return { name: 'library' };
     }
@@ -993,9 +1153,10 @@
     $$('#tabs a').forEach((a) => a.classList.toggle('on', a.dataset.tab === r.name));
     document.body.dataset.view = r.name;
     view.scrollTop = 0;
-    const fn = { library: viewLibrary, updates: viewUpdates, explore: viewExplore, history: viewHistory, settings: viewSettings }[r.name];
+    const fn = { library: viewLibrary, updates: viewUpdates, explore: viewExplore, history: viewHistory, settings: viewSettings, moderation: viewModeration }[r.name];
     if (fn) await fn();
     else if (r.name === 'manga') await viewManga(r.src, r.id);
+    else if (r.name === 'reviews') await viewReviews(r.src, r.id);
     if (scrollMemory[key] && r.name !== 'explore') view.scrollTop = scrollMemory[key];
   }
   MR.rerender = render;
