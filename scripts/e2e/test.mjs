@@ -327,16 +327,44 @@ await step('Réglages : affichage, option et sauvegarde', async () => {
   return 'sauvegarde de ' + len + ' caractères';
 });
 await step('Réglages : contacter le créateur', async () => {
-  await go('#/reglages');
-  await waitSel('#btn-contact');
-  await page.fill('#contact-text', 'Essai');
-  // L'envoi est remplacé : le test n'écrit rien dans la vraie base.
-  await page.evaluate(() => { MR.contact.send = async (m) => { window.__message = m; }; });
-  await page.click('#btn-contact');
-  await page.waitForFunction(() => window.__message && !document.querySelector('#contact-text').value);
-  const m = await page.evaluate(() => window.__message);
+  // L'envoi est remplacé : le test n'écrit rien dans la vraie base. Le journal montre ce que reçoit la page en cas d'échec.
+  await page.evaluate(() => {
+    MR.contact.send = async (m) => { window.__message = m; };
+    const t0 = performance.now();
+    const note = (x) => window.__contact.push(Math.round(performance.now() - t0) + ' ' + x);
+    window.__contact = [];
+    for (const type of ['pointerdown', 'pointerup', 'pointercancel', 'mousedown', 'mouseup', 'click', 'input', 'focusin', 'focusout']) {
+      addEventListener(type, (e) => note(`${type} ${e.target.id || e.target.className || e.target.tagName}${e.clientY === undefined ? '' : ' y=' + Math.round(e.clientY)}`), true);
+    }
+    addEventListener('resize', () => note('resize ' + innerHeight));
+    addEventListener('scroll', (e) => note('scroll ' + Math.round(e.target.scrollTop || 0)), true);
+  });
+  const TIMES = 30;
+  const failed = [];
+  let m;
+  for (let i = 1; i <= TIMES; i++) {
+    await go('#/maj');
+    await waitSel('#btn-check');
+    await go('#/reglages');
+    await waitSel('#btn-contact');
+    await page.evaluate(() => { window.__message = null; window.__contact.length = 0; });
+    await page.fill('#contact-text', 'Essai');
+    await page.click('#btn-contact');
+    try {
+      await page.waitForFunction(() => window.__message && !document.querySelector('#contact-text').value, null, { timeout: 4000 });
+      m = await page.evaluate(() => window.__message);
+    } catch (e) {
+      failed.push(i);
+      log('contact, essai', i, JSON.stringify(await page.evaluate(() => ({
+        message: window.__message, champ: document.querySelector('#contact-text').value, bouton: document.querySelector('#btn-contact').disabled,
+        toast: document.querySelector('#toast').textContent, visible: document.visibilityState, journal: window.__contact,
+      }))));
+    }
+    if (i === 1) log('contact, essai 1', JSON.stringify(await page.evaluate(() => window.__contact)));
+  }
+  if (failed.length) throw new Error(`essais en échec : ${failed.join(', ')} sur ${TIMES}`);
   if (m.text !== 'Essai' || !/^Android /.test(m.version)) throw new Error(JSON.stringify(m));
-  return m.version;
+  return `${m.version}, ${TIMES} envois`;
 });
 await step('Réglages : bouton Télécharger le modèle de traduction', async () => {
   await go('#/reglages');
