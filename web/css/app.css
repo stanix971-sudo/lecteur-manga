@@ -95,6 +95,7 @@ body[data-view="manga"] #tabs { display: none; }
   background: var(--bg2); color: var(--text); font: inherit; font-size: 16px; outline: none;
 }
 textarea { height: auto; padding: 10px; font-size: 12px; font-family: ui-monospace, monospace; }
+.contact-text { font-family: inherit; font-size: 16px; resize: vertical; }
 .search input:focus { border-color: var(--accent); }
 .chips { display: flex; gap: 8px; overflow-x: auto; padding: 8px 0; scrollbar-width: none; }
 .chips::-webkit-scrollbar { display: none; }

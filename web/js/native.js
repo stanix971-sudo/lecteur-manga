@@ -42,6 +42,10 @@
       } catch (e) { /* non supporté */ }
     },
 
+    // Page GitHub de création d'un ticket, déjà remplie.
+    newIssueUrl: (title, body) =>
+      `https://github.com/${REPO}/issues/new?title=${encodeURIComponent(title)}&body=${encodeURIComponent(body)}`,
+
     openExternal(url) {
       const b = P('Browser');
       if (b) return b.open({ url });

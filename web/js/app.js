@@ -531,6 +531,9 @@
         <button class="btn block" id="btn-check-now">Vérifier maintenant</button>
       </div>
 
+      <h2 class="sec">Contacter le créateur</h2>
+      <div class="card-box" id="contact-box"></div>
+
       <h2 class="sec">Application</h2>
       <div class="card-box">
         ${info ? `<div class="set-row"><span>Version installée</span><span class="muted">${esc(info.version)} (${esc(info.build)})</span></div>
@@ -544,6 +547,7 @@
       </div>`;
 
     paintSync();
+    paintContact(info);
     $$('[data-set]').forEach((el) => {
       const name = el.dataset.set;
       if (name.startsWith('rating_')) {
@@ -615,6 +619,34 @@
         else toast("L'application est à jour.");
       } catch (e) { toast('Vérification impossible.'); }
       apk.disabled = false;
+    };
+  }
+
+  // ---------- Contacter le créateur ----------
+  // Ouvre un ticket GitHub prérempli : rien n'est envoyé tant que la personne ne le publie pas elle-même.
+  const CONTACT_TOPICS = ['Un problème', 'Une idée', 'Une question', 'Autre'];
+  const CONTACT_MAX_URL = 6000; // GitHub refuse les adresses trop longues.
+  const contactDraft = { topic: CONTACT_TOPICS[0], text: '' };
+  function paintContact(info) {
+    const box = $('#contact-box');
+    if (!box) return;
+    box.innerHTML = `
+      <div class="set-row"><span>Sujet</span><select id="contact-topic" aria-label="Sujet">${CONTACT_TOPICS.map((t) => `<option ${t === contactDraft.topic ? 'selected' : ''}>${t}</option>`).join('')}</select></div>
+      <label class="set-col"><span>Ton message</span><textarea id="contact-text" class="contact-text" rows="5" maxlength="1500" placeholder="Écris ton message ici…">${esc(contactDraft.text)}</textarea></label>
+      <p class="muted small">Ton message sera <b>public</b> : n'y mets aucune information personnelle. Il faut un compte GitHub (gratuit). La page GitHub s'ouvre avec ton message et la version de l'app, et c'est là que tu confirmes l'envoi.</p>
+      <button class="btn block primary" id="btn-contact">Continuer sur GitHub</button>`;
+    $('#contact-topic').onchange = (e) => (contactDraft.topic = e.target.value);
+    $('#contact-text').oninput = (e) => (contactDraft.text = e.target.value);
+    $('#btn-contact').onclick = () => {
+      const text = contactDraft.text.trim();
+      if (!text) {
+        toast("Écris d'abord ton message.");
+        return $('#contact-text').focus();
+      }
+      const version = info ? `application Android ${info.version} (${info.build})` : 'site web';
+      const url = MR.native.newIssueUrl(`[Message] ${contactDraft.topic}`, `${text}\n\n---\nEnvoyé depuis Lecteur Manga, ${version}`);
+      if (url.length > CONTACT_MAX_URL) return toast('Message trop long, raccourcis-le un peu.');
+      MR.native.openExternal(url);
     };
   }
 

@@ -326,6 +326,25 @@ await step('Réglages : affichage, option et sauvegarde', async () => {
   await page.click('[data-close]');
   return 'sauvegarde de ' + len + ' caractères';
 });
+await step('Réglages : contacter le créateur ouvre un ticket prérempli', async () => {
+  await go('#/reglages');
+  await waitSel('#btn-contact');
+  await page.fill('#contact-text', 'Essai & accents é #1');
+  // Le lien est intercepté : le test ne quitte pas l'app et ne publie rien.
+  const url = await page.evaluate(() => {
+    const open = MR.native.openExternal;
+    let opened = '';
+    MR.native.openExternal = (u) => { opened = u; };
+    document.querySelector('#btn-contact').click();
+    MR.native.openExternal = open;
+    return opened;
+  });
+  await page.fill('#contact-text', '');
+  const u = new URL(url);
+  if (!u.pathname.endsWith('/issues/new')) throw new Error('adresse : ' + url);
+  if (!u.searchParams.get('body').startsWith('Essai & accents é #1\n')) throw new Error('message : ' + u.searchParams.get('body'));
+  return u.searchParams.get('title');
+});
 await step('Réglages : bouton Télécharger le modèle de traduction', async () => {
   await go('#/reglages');
   await waitSel('#btn-tr-dl');
