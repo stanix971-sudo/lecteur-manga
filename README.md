@@ -2,7 +2,7 @@
 
 Application perso pour lire des mangas, manhwas et manhuas, suivre ses séries et être prévenu des nouveaux chapitres.
 
-Sources : **MangaDex** (API officielle, FR/EN…), **Anime-Sama** (scans VF), **FMTeam** (VF), **Asura Scans** (EN), **Thunder Scans**, **Ninko Comics** et **MangaBuddy** (EN, MangaBuddy redirige désormais vers MangaK), ainsi que plusieurs sites de teams (Sushi-Scan, King of Shojo, Poseidon Scans…). Les adresses des sites sont modifiables dans Réglages si un site change de domaine.
+> **Projet personnel de test, en cours de développement.** Les éléments présents dans l'application (titres, couvertures, chapitres, images) ne viennent pas de ce projet : ils proviennent d'autres sites, accessibles publiquement et gratuitement, dont la [liste est plus bas](#sources).
 
 - **Application Android (APK)** : c'est la version principale. Elle charge l'interface publiée sur GitHub Pages, donc chaque modification poussée sur GitHub arrive automatiquement dans l'app, sans réinstaller.
 - **Site web** : https://stanix971-sudo.github.io/lecteur-manga/ (même interface). MangaDex bloque la lecture depuis un site tiers dans un navigateur, la lecture complète se fait donc dans l'app Android.
@@ -35,6 +35,27 @@ Sources : **MangaDex** (API officielle, FR/EN…), **Anime-Sama** (scans VF), **
 - Notifications de nouveaux chapitres en arrière-plan (environ toutes les 30 min, selon Android) pour MangaDex, Anime-Sama et FMTeam ; Asura est vérifié à l'ouverture de l'app.
 - Synchronisation entre appareils avec un compte Google (Réglages) : historique, page en cours, chapitres lus et séries suivies.
 - Sauvegarde / restauration des données (Réglages).
+
+## Sources
+
+Les contenus sont chargés directement depuis ces sites et ne sont pas stockés dans ce dépôt. Le projet n'est affilié à aucun d'eux. Les œuvres appartiennent à leurs auteurs et éditeurs.
+
+| Site | Langue |
+| --- | --- |
+| [MangaDex](https://mangadex.org) | Plusieurs langues, API officielle |
+| [Anime-Sama](https://anime-sama.tv) | Français |
+| [FMTeam](https://fmteam.fr) | Français |
+| [Sushi-Scan](https://sushiscan.net) | Français |
+| [Manga-Scantrad](https://manga-scantrad.io) | Français |
+| [Mangas Kaï](https://mangaskai.com) | Français, anciennement Mangas-Origines |
+| [Poseidon Scans](https://poseidon-scans.net) | Français |
+| [Asura Scans](https://asurascans.com) | Anglais |
+| [Thunder Scans](https://en-thunderscans.com) | Anglais |
+| [King of Shojo](https://kingofshojo.com) | Anglais |
+| [Ninko Comics](https://ninkocomics.com) | Anglais |
+| [MangaBuddy](https://mangak.io) | Anglais, site renommé MangaK |
+
+Les adresses des sites, sauf MangaDex, sont modifiables dans Réglages si un site change de domaine.
 
 ## Synchronisation avec un compte Google
 
