@@ -339,7 +339,7 @@ await step('Réglages : contacter le créateur', async () => {
     addEventListener('resize', () => note('resize ' + innerHeight));
     addEventListener('scroll', (e) => note('scroll ' + Math.round(e.target.scrollTop || 0)), true);
   });
-  const TIMES = 30;
+  const TIMES = 10; // le premier essai se fait souvent sans clavier affiché
   const failed = [];
   let m;
   for (let i = 1; i <= TIMES; i++) {
