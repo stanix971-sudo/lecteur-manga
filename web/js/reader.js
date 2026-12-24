@@ -105,6 +105,14 @@
     else location.hash = '#/';
   }
 
+  // Fiche de la série (couverture, note, chapitres). « Retour » depuis la fiche revient à la même page du chapitre.
+  function openSeries() {
+    if (!S) return;
+    const page = Math.min(S.page, S.pages.urls.length - 1);
+    history.replaceState(history.state, '', MR.link.read(S.key, S.chapter.id, '?p=' + page));
+    location.hash = MR.link.manga(S.srcId, S.manga.id);
+  }
+
   function teardown() {
     if (!S) return;
     S.cleanup.forEach((f) => { try { f(); } catch (e) { /* */ } });
@@ -248,7 +256,8 @@
         <div class="rd-pnum" ${s.showPageNum ? '' : 'hidden'}></div>
         <div class="rd-top">
           <button class="icon-btn" id="rd-back" aria-label="Retour"><svg viewBox="0 0 24 24"><path d="M15.4 5.4 14 4l-8 8 8 8 1.4-1.4L8.8 12z"/></svg></button>
-          <div class="rd-titles"><div class="rd-t1">${esc(S.manga.title)}</div><div class="rd-t2">${esc(S.chapter.label || '')}</div></div>
+          <div class="rd-titles" id="rd-titles"><div class="rd-t1">${esc(S.manga.title)}</div><div class="rd-t2">${esc(S.chapter.label || '')}</div></div>
+          <button class="icon-btn" id="rd-info" aria-label="Fiche du manga"><svg viewBox="0 0 24 24"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm0 18a8 8 0 1 1 0-16 8 8 0 0 1 0 16zm-1-9h2v6h-2zm0-4h2v2h-2z"/></svg></button>
           <button class="icon-btn" id="rd-reload" aria-label="Recharger les images manquantes"><svg viewBox="0 0 24 24"><path d="M17.65 6.35A7.96 7.96 0 0 0 12 4a8 8 0 1 0 7.73 10h-2.08A6 6 0 1 1 12 6c1.66 0 3.14.69 4.22 1.78L13 11h7V4z"/></svg></button>
           <button class="icon-btn" id="rd-chs" aria-label="Liste des chapitres"><svg viewBox="0 0 24 24"><path d="M3 13h2v-2H3zm0 4h2v-2H3zm0-8h2V7H3zm4 4h14v-2H7zm0 4h14v-2H7zM7 7v2h14V7z"/></svg></button>
           <button class="icon-btn" id="rd-set" aria-label="Réglages de lecture"><svg viewBox="0 0 24 24"><path d="M3 17v2h6v-2zM3 5v2h10V5zm10 16v-2h8v-2h-8v-2h-2v6zM7 9v2H3v2h4v2h2V9zm14 4v-2H11v2zm-6-4h2V7h4V5h-4V3h-2z"/></svg></button>
@@ -268,6 +277,8 @@
     S.el = $('.rd', root);
     S.stage = $('.rd-stage', root);
     $('#rd-back').onclick = quit;
+    $('#rd-info').onclick = openSeries;
+    $('#rd-titles').onclick = openSeries;
     $('#rd-set').onclick = openSettings;
     $('#rd-reload').onclick = reloadMissing;
     $('#rd-chs').onclick = openDrawer;
