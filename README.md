@@ -35,6 +35,7 @@ Application perso pour lire des mangas, manhwas et manhuas, suivre ses séries e
 - Notifications de nouveaux chapitres en arrière-plan (environ toutes les 30 min, selon Android) pour MangaDex, Anime-Sama et FMTeam ; Asura est vérifié à l'ouverture de l'app.
 - Synchronisation entre appareils avec un compte Google (Réglages) : historique, page en cours, chapitres lus et séries suivies.
 - Avis publics sur chaque série : note sur 5, commentaire et pseudo, signalement et modération (voir [Avis publics](#avis-publics)).
+- Contacter le créateur (Réglages) : message privé enregistré dans Firestore (`messages`), lisible seulement par le modérateur, dans Réglages > **Messages reçus**.
 - Sauvegarde / restauration des données (Réglages).
 
 ## Avis publics

@@ -1,4 +1,4 @@
-// Test des avis publics : l'app réelle et les vraies règles (firebase/firestore.rules) sur l'émulateur Firestore.
+// Test des avis publics et des messages au créateur : l'app réelle et les vraies règles (firebase/firestore.rules) sur l'émulateur Firestore.
 // EMULATOR_JAR = chemin de cloud-firestore-emulator-v1.19.8.jar (Java 11 ou plus ; les versions récentes demandent Java 25), puis npm run test:avis.
 import { chromium } from 'playwright';
 import { spawn } from 'node:child_process';
@@ -219,12 +219,78 @@ try {
     await B.page.waitForFunction(() => document.querySelectorAll('.rv').length === 35);
     assert.equal(await B.page.locator('#rv-more').count(), 0);
   });
+  const mail = `projects/essai/databases/(default)/documents/`;
+  const letter = (uid, f = {}, id = 'm-' + uid, pointer = id) => [
+    { update: { name: `${mail}messages/${id}`, fields: { author: { stringValue: uid }, topic: { stringValue: 'idee' }, text: { stringValue: 'Bonjour' }, reply: { stringValue: '' }, version: { stringValue: 'Site web' }, ...f } }, updateTransforms: [time('at')] },
+    { update: { name: `${mail}contacts/${uid}`, fields: { message: { stringValue: pointer } } }, updateTransforms: [time('lastAt')] },
+    stamp(uid),
+  ];
+  const H = await person();
+  await test('contact : message envoyé depuis les Réglages, brouillon gardé en cas de refus', async () => {
+    await H.go('#/reglages');
+    await H.page.click('#btn-contact');
+    await H.toast(/Écris d'abord/);
+    await H.page.fill('#contact-text', 'Le <b>chapitre 12</b> ne s’ouvre pas.\nMerci');
+    await H.page.fill('#contact-reply', 'pas une adresse');
+    await H.page.click('#btn-contact');
+    await H.toast(/pas valide/);
+    await H.page.fill('#contact-reply', 'lea@exemple.fr');
+    await H.page.locator('#contact-box').scrollIntoViewIfNeeded();
+    await shot(H, 'contact');
+    await H.page.click('#btn-contact');
+    await H.toast(/Message envoyé/);
+    assert.equal(await H.page.inputValue('#contact-text'), '');
+    await calm(H.uid);
+    await H.page.fill('#contact-text', 'Encore');
+    await H.page.click('#btn-contact');
+    await H.toast(/toutes les 5 minutes/);
+    assert.equal(await H.page.inputValue('#contact-text'), 'Encore');
+    assert.equal(await H.page.locator('#contact-inbox a').count(), 0);
+    await H.go('#/messages');
+    await H.page.waitForSelector('text=Réservé au créateur');
+  });
+  await test('contact, règles : impossible de lire, falsifier ou inonder', async () => {
+    for (const [label, writes] of [
+      ['au nom d’un autre', letter('y', { author: { stringValue: 'z' } })],
+      ['vide', letter('y', { text: { stringValue: '' } })],
+      ['trop long', letter('y', { text: { stringValue: 'a'.repeat(1501) } })],
+      ['sujet inconnu', letter('y', { topic: { stringValue: 'pub' } })],
+      ['adresse trop longue', letter('y', { reply: { stringValue: 'a'.repeat(101) } })],
+      ['champ en plus', letter('y', { lu: { stringValue: 'oui' } })],
+      ['sans délai', [letter('y')[0], stamp('y')]],
+      ['deux messages en un envoi', [letter('y')[0], ...letter('y', {}, 'm2')]],
+    ]) assert.equal(await as('y', writes), 403, label);
+    assert.equal(await as('y', letter('y')), 200, 'message normal');
+    await calm('y');
+    assert.equal(await as('y', letter('y', {}, 'm3')), 403, 'deuxième message avant 5 minutes');
+    assert.equal(await as('y', [{ delete: `${mail}contacts/y` }]), 403, 'effacer son délai');
+    assert.equal(await as('y', [{ delete: `${mail}messages/m-y` }]), 403, 'effacer un message');
+    for (const p of ['messages', 'messages/m-y', 'contacts/y']) {
+      for (const h of [{}, { Authorization: 'Bearer ' + token('y') }]) assert.equal((await fetch(`${docs}/${p}`, { headers: h })).status, 403, 'lire ' + p);
+    }
+  });
+  await test('contact : le créateur lit, supprime et bloque', async () => {
+    await mod.go('#/reglages');
+    await mod.page.click('text=Messages reçus (2)');
+    await mod.page.waitForSelector('text=lea@exemple.fr');
+    assert.equal(await mod.page.locator('.rv-text >> text=Le <b>chapitre 12</b>').count(), 1);
+    await shot(mod, 'messages');
+    await mod.page.click('.rv:has-text("Bonjour") [data-ban]');
+    await mod.page.click('.sheet-opt >> nth=0');
+    await mod.page.waitForFunction(() => document.querySelectorAll('.rv').length === 1);
+    await owner('contacts/y', 'DELETE');
+    assert.equal(await as('y', letter('y')), 403, 'auteur bloqué');
+    await mod.page.click('[data-msg]:not([data-ban])');
+    await mod.page.click('.sheet-opt >> nth=0');
+    await mod.page.waitForSelector('text=Aucun message');
+  });
   await test('sans configuration : aucune trace des avis', async () => {
     const page = await browser.newPage();
     await page.addInitScript(() => { window.MR = { firebase: { project: '', key: '' } }; });
     await page.goto(base + '#/reglages');
     await page.waitForSelector('#btn-cache');
     assert.equal(await page.locator('text=Modération des avis').count(), 0);
+    assert.equal(await page.locator('text=Contacter le créateur').count(), 0);
   });
   assert.deepEqual(errors, []);
   console.log(`\n${count} tests réussis`);

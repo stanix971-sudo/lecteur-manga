@@ -1,6 +1,7 @@
 /* Avis publics : une note sur 5 et un commentaire par personne et par série, visibles par tous.
    Stockés dans Firestore (Firebase), sans serveur à entretenir. Les droits sont vérifiés par Google
    d'après firebase/firestore.rules : ce fichier-ci ne fait que les respecter.
+   Les messages privés au créateur (MR.contact, en bas) passent par la même base et la même identité.
    L'auteur est un compte anonyme créé à son premier avis : ni nom, ni e-mail, seulement un pseudo. */
 (function (g) {
   'use strict';
@@ -33,11 +34,11 @@
     try {
       res = await fetch(url, Object.assign({ cache: 'no-store', signal: AbortSignal.timeout(20000) }, opts));
     } catch (e) {
-      throw new ReviewError(navigator.onLine ? 'Les avis sont injoignables. Réessaie plus tard.' : 'Pas de connexion internet.');
+      throw new ReviewError(navigator.onLine ? 'Le service est injoignable. Réessaie plus tard.' : 'Pas de connexion internet.');
     }
     if (res.ok) return res.json();
-    if (res.status === 429) throw new ReviewError("Trop d'avis consultés aujourd'hui. Ils reviennent demain.");
-    throw Object.assign(new ReviewError(`Les avis ne répondent pas (${res.status}). Réessaie plus tard.`), { status: res.status });
+    if (res.status === 429) throw new ReviewError("La limite du jour est atteinte. Réessaie demain.");
+    throw Object.assign(new ReviewError(`Le service ne répond pas (${res.status}). Réessaie plus tard.`), { status: res.status });
   }
   const post = (url, body, token) => request(url, {
     method: 'POST',
@@ -83,11 +84,11 @@
   const now = (fieldPath) => ({ fieldPath, setToServerValue: 'REQUEST_TIME' });
   // Chaque écriture date aussi users/{uid} : les règles s'en servent pour imposer un délai entre deux envois.
   const throttle = (uid) => ({ update: { name: `${DOCS}/users/${uid}`, fields: {} }, updateTransforms: [now('lastAt')] });
-  async function commit(uid, writes) {
+  async function commit(uid, writes, refusal = 'Envoi refusé. Attends quelques secondes, puis réessaie.') {
     try {
       return await post(`${API}${DOCS}:commit`, { writes }, await tokenOf(uid));
     } catch (e) {
-      if (e.status === 403) throw new ReviewError('Envoi refusé. Attends quelques secondes, puis réessaie.');
+      if (e.status === 403) throw new ReviewError(refusal);
       throw e;
     }
   }
@@ -199,5 +200,30 @@
       if (action === 'ban') writes.push({ update: { name: `${DOCS}/bans/${item.author}`, fields: {} }, updateTransforms: [now('at')] });
       return adminCommit(writes);
     },
+  };
+
+  // ---------- Messages privés au créateur ----------
+  const messagePath = (id) => `${DOCS}/messages/${id}`;
+  MR.contact = {
+    enabled: MR.reviews.enabled,
+    LIMITS: { text: 1500, reply: 100 },
+    TOPICS: { probleme: 'Un problème', idee: 'Une idée', question: 'Une question', autre: 'Autre' },
+
+    async send({ topic, text, reply, version }) {
+      const uid = await ensureId();
+      const id = crypto.randomUUID();
+      await commit(uid, [
+        { update: { name: messagePath(id), fields: toFields({ author: uid, topic, text, reply, version }) }, updateTransforms: [now('at')], currentDocument: { exists: false } },
+        { update: { name: `${DOCS}/contacts/${uid}`, fields: toFields({ message: id }) }, updateTransforms: [now('lastAt')] },
+        throttle(uid),
+      ], 'Envoi refusé. Tu peux envoyer un message toutes les 5 minutes.');
+    },
+
+    // Réservé au créateur : les 200 derniers messages, ou null si cet appareil n'a pas les droits.
+    async list() {
+      const uid = await adminId();
+      return uid ? query(DOCS, newest('messages', 'at', 200), await tokenOf(uid)) : null;
+    },
+    remove: (m, ban) => adminCommit([{ delete: m.path }].concat(ban ? { update: { name: `${DOCS}/bans/${m.author}`, fields: {} }, updateTransforms: [now('at')] } : [])),
   };
 })(self);
