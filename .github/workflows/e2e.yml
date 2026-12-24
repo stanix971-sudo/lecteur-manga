@@ -19,21 +19,22 @@ on:
 
 permissions:
   contents: read
-  issues: write
 
 jobs:
   e2e:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: 24
           cache: npm
 
-      - uses: actions/setup-java@v5
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
         with:
           distribution: temurin
           java-version: 21
@@ -60,7 +61,7 @@ jobs:
           E2E: 1
 
       - name: Serveur web local
-        run: (npx --yes http-server web -p 8080 -c-1 -s &) && sleep 3 && curl -sI http://localhost:8080/ | head -1
+        run: (npx --yes http-server@14.1.1 web -p 8080 -c-1 -s &) && sleep 3 && curl -sI http://localhost:8080/ | head -1
 
       - name: Activer KVM
         run: |
@@ -69,7 +70,7 @@ jobs:
           sudo udevadm trigger --name-match=kvm
 
       - name: Tests sur l'émulateur
-        uses: reactivecircus/android-emulator-runner@v2
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
         with:
           api-level: 34
           target: google_apis
@@ -81,16 +82,36 @@ jobs:
         env:
           SOURCES_ONLY: ${{ (github.event_name == 'schedule' || inputs.sources_only) && '1' || '' }}
 
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: rapport-tests
+          path: e2e-out/
+
+  # À part : seul ce travail, qui n'exécute aucune dépendance, peut écrire des tickets.
+  surveillance:
+    needs: e2e
+    if: always() && (github.event_name == 'schedule' || inputs.sources_only)
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      issues: write
+    steps:
+      - name: Rapport des tests
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n rapport-tests
+        continue-on-error: true
+
       - name: Surveillance des sources (ticket GitHub)
-        if: always() && (github.event_name == 'schedule' || inputs.sources_only)
-        uses: actions/github-script@v7
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
         with:
           script: |
             const fs = require('fs');
             const LABEL = 'source-en-panne';
             const TITLE = 'Source en panne';
             let res = null;
-            try { res = JSON.parse(fs.readFileSync('e2e-out/rapport.json', 'utf8')); } catch (e) { /* pas de rapport */ }
+            try { res = JSON.parse(fs.readFileSync('rapport.json', 'utf8')); } catch (e) { /* pas de rapport */ }
             const src = (res || []).filter((r) => r.nom.startsWith('Source '));
             const broken = src.filter((r) => r.etat === 'ÉCHEC');
             const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
@@ -114,9 +135,3 @@ jobs:
               await github.rest.issues.createComment({ ...context.repo, issue_number: issue.number, body: `Toutes les sources remarchent (test du ${new Date().toLocaleDateString('fr-FR')}).\n\n${lines(src)}\n\n[Détails du test](${runUrl})` });
               await github.rest.issues.update({ ...context.repo, issue_number: issue.number, state: 'closed' });
             }
-
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: rapport-tests
-          path: e2e-out/

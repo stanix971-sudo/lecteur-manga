@@ -43,6 +43,7 @@
     },
 
     openExternal(url) {
+      if (!/^https?:\/\//i.test(url)) return; // l'adresse vient du site source
       const b = P('Browser');
       if (b) return b.open({ url });
       window.open(url, '_blank', 'noopener');

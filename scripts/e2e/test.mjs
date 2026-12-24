@@ -29,6 +29,14 @@ log('appareil', device.model(), device.serial());
 async function connect() {
   const webview = await device.webView({ pkg: PKG }, { timeout: 120000 });
   const page = await webview.page();
+  // Le waitForFunction de Playwright passe par eval(), que la politique de sécurité de l'app interdit : même attente avec evaluate().
+  page.waitForFunction = async (fn, arg, { timeout = 30000 } = {}) => {
+    for (const end = Date.now() + timeout; ; ) {
+      if (await page.evaluate(fn, arg)) return;
+      if (Date.now() > end) throw new Error('délai dépassé : ' + String(fn).slice(0, 120));
+      await new Promise((r) => setTimeout(r, 100));
+    }
+  };
   await page.waitForFunction(() => window.MR && window.MR.settings && window.MR.reader, null, { timeout: 120000 });
   return page;
 }
@@ -289,6 +297,17 @@ await step('Panneau des chapitres (depuis la droite)', async () => {
     }
   }
   return r + ', 8 retours';
+});
+await step('Fiche du manga depuis le lecteur, puis retour', async () => {
+  const before = await page.evaluate(() => MR.reader.current());
+  await page.evaluate(() => document.querySelector('#rd-info').click());
+  await page.waitForFunction(() => !document.body.classList.contains('reading') && document.querySelector('.hero-meta h2'), null, { timeout: 60000 });
+  await device.shell('input keyevent 4'); // le retour Android revient au chapitre, à la même page
+  await page.waitForFunction(() => document.body.classList.contains('reading') && MR.reader.current(), null, { timeout: 60000 });
+  const after = await page.evaluate(() => MR.reader.current());
+  if (after.chapterId !== before.chapterId || after.page !== before.page) throw new Error(`reprise au mauvais endroit : ${JSON.stringify(before)} → ${JSON.stringify(after)}`);
+  await page.waitForFunction(() => document.querySelector('.wt-page.ok, .pg-img[src]'), null, { timeout: 60000 });
+  return 'page ' + (after.page + 1);
 });
 await step('Chapitre suivant', async () => {
   const before = await page.evaluate(() => location.hash);

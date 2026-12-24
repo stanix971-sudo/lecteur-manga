@@ -30,6 +30,7 @@ Application perso pour lire des mangas, manhwas et manhuas, suivre ses séries e
   - modes **Webtoon** (défilement continu), **Manga ←** (droite → gauche), **BD →** (gauche → droite), **Vertical ↓** (page par page) ; mode mémorisé par série, choix automatique (webtoon pour les manhwas) ;
   - zoom par pincement et double-tap, ajustement écran / largeur / hauteur ;
   - zones de tapotement, balayage, curseur de pages, chapitre précédent / suivant, enchaînement automatique ;
+  - accès direct à la fiche du manga (bouton ⓘ ou titre), « Retour » ramène à la page en cours ;
   - luminosité, fond noir / gris / blanc, espacement des pages, écran toujours allumé, économie de données ;
   - progression enregistrée à la page près.
 - Notifications de nouveaux chapitres en arrière-plan (environ toutes les 30 min, selon Android) pour MangaDex, Anime-Sama et FMTeam ; Asura est vérifié à l'ouverture de l'app.
@@ -105,6 +106,8 @@ npm install --no-save playwright && npx playwright install chromium
 npm run test:sync             # synchronisation : deux appareils simulés, faux Google Drive
 ```
 
-L'APK est signé avec la clé chiffrée `android-overrides/signing.jks`, dont le mot de passe est le secret `KEYSTORE_PASSWORD` du dépôt (*Settings → Secrets and variables → Actions*). Toujours garder la même clé : un APK signé avec une autre clé ne s'installe pas par-dessus l'ancien.
+L'APK est signé avec la clé chiffrée `android-overrides/signing.jks`, dont le mot de passe est le secret `KEYSTORE_PASSWORD` du dépôt (*Settings → Secrets and variables → Actions*). La signature et la publication se font dans un travail séparé, où aucune dépendance n'est exécutée. Toujours garder la même clé : un APK signé avec une autre clé ne s'installe pas par-dessus l'ancien.
 
 Contenus fournis par [MangaDex](https://mangadex.org) via son API officielle, dans le respect de ses limites (débit, User-Agent, rapports MangaDex@Home).
+
+L'icône et l'écran de démarrage sont déjà générés dans `android-overrides/res`. Si les images de `assets/` changent : `npx cap add android`, puis `npx @capacitor/assets@4 generate --android --iconBackgroundColor '#e2412b' --splashBackgroundColor '#111214'`, et recopier les fichiers modifiés de `android/app/src/main/res`.

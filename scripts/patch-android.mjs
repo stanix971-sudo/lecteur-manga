@@ -9,6 +9,9 @@ for (const f of ['MainActivity.java', 'ImmersivePlugin.java', 'TranslatorPlugin.
   fs.copyFileSync(`android-overrides/${f}`, `${javaDir}/${f}`);
 }
 
+// Icône et écran de démarrage, déjà générés (voir README) : pas d'outil d'images à installer pour construire l'APK.
+fs.cpSync('android-overrides/res', 'android/app/src/main/res', { recursive: true });
+
 // 2. Numéro de version
 const gradle = 'android/app/build.gradle';
 let g = fs.readFileSync(gradle, 'utf8');
