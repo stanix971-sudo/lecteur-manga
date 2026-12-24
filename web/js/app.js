@@ -630,11 +630,12 @@
           : `<p class="muted small">${MR.net.native ? "Mets d'abord l'application à jour (plus bas, « Rechercher une mise à jour de l'app »)." : "La connexion Google n'est pas encore activée sur le site. Utilise l'application Android."}</p>`}
         ${st.error ? `<p class="small sync-err">${esc(st.error)}</p>` : ''}`;
     } else {
-      const when = st.busy ? 'Synchronisation en cours…' : st.lastSync ? 'Synchronisé ' + ago(st.lastSync) : 'Pas encore synchronisé';
+      const when = st.busy ? 'Synchronisation en cours…' : st.lastSync ? 'Synchronisation automatique · ' + ago(st.lastSync) : 'Pas encore synchronisé';
       box.innerHTML = `<div class="set-row"><span>${esc(st.email || 'Compte Google connecté')}<small>${when}</small></span>
           <button class="btn small" id="btn-gout">Déconnecter</button></div>
         ${st.error ? `<p class="small sync-err">${esc(st.error)}</p>` : ''}
-        <button class="btn block ${st.needsLogin ? 'primary' : ''}" id="btn-gsync" ${st.busy ? 'disabled' : ''}>${st.needsLogin ? 'Reprendre la synchronisation' : 'Synchroniser maintenant'}</button>`;
+        ${st.needsLogin ? '<button class="btn block primary" id="btn-gsync">Reprendre la synchronisation</button>'
+          : st.error ? `<button class="btn block" id="btn-gsync" ${st.busy ? 'disabled' : ''}>Réessayer</button>` : ''}`;
     }
     const on = (sel, fn) => { const b = $(sel); if (b) b.onclick = fn; };
     on('#btn-gsign', () => MR.sync.signIn());
@@ -653,7 +654,10 @@
     if (MR.reader.isOpen()) {
       if (!cur || !moved.includes(cur.key)) return;
       const last = (await MR.progress.get(cur.key)).last;
-      if (!last || (last.chapterId === cur.chapterId && last.page === cur.page) || document.querySelector('.sheet-wrap')) return;
+      if (!last || (last.chapterId === cur.chapterId && last.page === cur.page)) return;
+      const old = document.querySelector('.sheet-wrap');
+      if (old && !old.dataset.resume) return;
+      if (old) old.remove(); // l'autre appareil a encore avancé
       const same = last.chapterId === cur.chapterId;
       sheet('Tu as continué sur un autre appareil', [
         { label: `Reprendre : ${same ? '' : (last.label || 'autre chapitre') + ', '}page ${last.page + 1}`, active: true, onClick: () => {
@@ -662,6 +666,7 @@
         } },
         { label: 'Rester ici', onClick: () => {} },
       ]);
+      document.querySelector('.sheet-wrap').dataset.resume = '1';
       return;
     }
     if (['library', 'history', 'manga'].includes(route().name) && !document.querySelector('.sheet-wrap')) render();

@@ -14,7 +14,7 @@ const server = http.createServer((q, r) => {
 }).listen(0);
 const base = `http://localhost:${server.address().port}/`;
 
-const drive = { files: [], n: 0, writes: 0, status: 0, valid: new Set(['jeton-1']) };
+const drive = { files: [], n: 0, version: 0, reads: 0, writes: 0, status: 0, valid: new Set(['jeton-1']) };
 async function fakeDrive(route) {
   const q = route.request();
   const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*', 'Access-Control-Allow-Methods': '*' };
@@ -27,22 +27,29 @@ async function fakeDrive(route) {
   if (u.pathname.endsWith('/about')) return send(200, { user: { emailAddress: 'moi@exemple.fr' } });
   if (q.method() === 'GET' && !id) {
     assert.equal(u.searchParams.get('spaces'), 'appDataFolder');
-    return send(200, { files: drive.files.map((f) => ({ id: f.id })) });
+    return send(200, { files: drive.files.map((f) => ({ id: f.id, version: f.version })) });
   }
+  if (q.method() === 'GET') drive.reads++;
   if (q.method() === 'GET') return send(200, drive.files.find((f) => f.id === id).body);
   if (q.method() === 'DELETE') { drive.files = drive.files.filter((f) => f.id !== id); return send(204); }
   drive.writes++;
-  if (q.method() === 'PATCH') { drive.files.find((f) => f.id === id).body = q.postData(); return send(200, {}); }
+  if (q.method() === 'PATCH') {
+    const f = drive.files.find((x) => x.id === id);
+    Object.assign(f, { body: q.postData(), version: String(++drive.version) });
+    return send(200, { id, version: f.version });
+  }
   const parts = q.postData().split('\r\n');
   assert.deepEqual(JSON.parse(parts[3]).parents, ['appDataFolder']);
-  drive.files.push({ id: 'f' + ++drive.n, body: parts[7] });
-  return send(200, {});
+  const f = { id: 'f' + ++drive.n, version: String(++drive.version), body: parts[7] };
+  drive.files.push(f);
+  return send(200, { id: f.id, version: f.version });
 }
 
 const browser = await chromium.launch();
 const errors = [];
-async function device(name) {
+async function device(name, clock) {
   const ctx = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  if (clock) await ctx.clock.install();
   await ctx.route('https://www.googleapis.com/**', fakeDrive);
   await ctx.addInitScript(() => {
     const no = () => Promise.reject(new Error('hors test'));
@@ -247,8 +254,61 @@ try {
     }
   });
 
+  // Rien n'appelle MR.sync.now() ci-dessous : tout doit partir et arriver seul.
+  const C = await device('C', true);
+  const D = await device('D', true);
+  const both = async (ms) => { for (const d of [C, D]) await d.page.clock.fastForward(ms); };
+  const until = async (d, id, page) => d.page.waitForFunction(async ([i, p]) => ((await MR.progress.get('mangadex:' + i)).last || {}).page === p, [id, page]);
+  await test('automatique : envoi après lecture, réception dans l’app restée ouverte', async () => {
+    for (const d of [C, D]) {
+      await d.page.evaluate(() => { window.fakeToken = 'jeton-2'; });
+      await d.go('#/reglages');
+      await d.page.click('#btn-gsign');
+      await d.page.waitForFunction(() => MR.sync.state().lastSync && !MR.sync.state().busy);
+      assert.equal(await d.page.locator('#btn-gsync').count(), 0); // plus de bouton à toucher
+    }
+    await read(C, 'auto', 1, 3);
+    const w = drive.writes;
+    await C.page.clock.fastForward(11000);
+    await C.page.waitForFunction(() => !MR.sync.state().busy);
+    while (drive.writes === w) await new Promise((r) => setTimeout(r, 20));
+    await both(61000);
+    await until(D, 'auto', 3);
+  });
+  await test('automatique : rien à recevoir, rien de téléchargé', async () => {
+    for (let i = 0; i < 2; i++) { await both(61000); await C.page.waitForTimeout(300); }
+    const { reads, writes } = drive;
+    for (let i = 0; i < 3; i++) { await both(61000); await C.page.waitForTimeout(300); }
+    assert.deepEqual([drive.reads, drive.writes], [reads, writes]);
+  });
+  await test('automatique : lecture faite pendant une panne, envoyée au retour', async () => {
+    drive.status = 503;
+    await read(C, 'auto', 1, 6);
+    await C.page.clock.fastForward(11000);
+    await C.page.waitForFunction(() => MR.sync.state().error);
+    drive.status = 0;
+    await C.page.evaluate(() => window.dispatchEvent(new Event('online')));
+    await C.page.waitForFunction(() => !MR.sync.state().error && !MR.sync.state().busy);
+    await both(61000);
+    await until(D, 'auto', 6);
+  });
+  await test('automatique : page tournée juste avant de quitter l’app', async () => {
+    await C.go('#/lire/mangadex/auto/c2');
+    await C.page.waitForFunction(() => MR.reader.current());
+    await C.page.evaluate(() => {
+      MR.reader.goTo(4);
+      Object.defineProperty(document, 'hidden', { value: true, configurable: true });
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await C.page.clock.fastForward(1500);
+    await C.page.waitForTimeout(300);
+    await C.page.clock.fastForward(1500);
+    for (let i = 0; i < 100 && JSON.parse(drive.files[0].body).prog['mangadex:auto'].last.page !== 4; i++) await new Promise((r) => setTimeout(r, 20));
+    assert.equal(JSON.parse(drive.files[0].body).prog['mangadex:auto'].last.page, 4);
+  });
+
   if (process.env.SHOTS) {
-    await A.go('#/reglages'); await A.page.waitForSelector('#btn-gsync'); await A.page.screenshot({ path: process.env.SHOTS + '/a.png' });
+    await A.go('#/reglages'); await A.page.waitForSelector('#btn-gout'); await A.page.screenshot({ path: process.env.SHOTS + '/a.png' });
     await B.page.screenshot({ path: process.env.SHOTS + '/b.png' });
   }
   assert.deepEqual(errors, []);

@@ -17,7 +17,8 @@
   const FORMAT = 1;
   const HISTORY_MAX = 60;
   const TOMB_TTL = 180 * 86400000;
-  const PUSH_DELAY = 20000;
+  const PUSH_DELAY = 10000; // envoi après une page lue
+  const POLL = 60000; // app ouverte : regarde si un autre appareil a avancé, et réessaie après une panne
 
   // ---------- Fusion ----------
   const newer = (a, b, at) => {
@@ -130,6 +131,8 @@
   let hooks = {};
   let running = null;
   let signing = false;
+  let dirty = true; // des données d'ici n'ont pas encore été envoyées
+  let seen = null; // dernier fichier connu { id, version, doc }, pour ne pas le retélécharger s'il n'a pas changé
   let session = 0; // change à la déconnexion : une synchro en cours ne doit plus rien écrire
   const notify = () => { if (hooks.onStatus) hooks.onStatus(); };
 
@@ -225,7 +228,7 @@
     return res;
   }
   const listFiles = async () => {
-    const q = new URLSearchParams({ spaces: 'appDataFolder', q: `name='${FILE}'`, orderBy: 'createdTime', fields: 'files(id)', pageSize: '20' });
+    const q = new URLSearchParams({ spaces: 'appDataFolder', q: `name='${FILE}'`, orderBy: 'createdTime', fields: 'files(id,version)', pageSize: '20' });
     return (await (await drive(`${DRIVE}/files?${q}`)).json()).files || [];
   };
   async function readFile(id) {
@@ -237,10 +240,10 @@
   }
   function writeFile(id, doc) {
     const body = JSON.stringify(doc);
-    if (id) return drive(`${UPLOAD}/${id}?uploadType=media`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body });
+    if (id) return drive(`${UPLOAD}/${id}?uploadType=media&fields=id,version`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body });
     const b = 'lecteur-manga-' + Math.random().toString(36).slice(2);
     const meta = JSON.stringify({ name: FILE, parents: ['appDataFolder'], mimeType: 'application/json' });
-    return drive(`${UPLOAD}?uploadType=multipart`, {
+    return drive(`${UPLOAD}?uploadType=multipart&fields=id,version`, {
       method: 'POST',
       headers: { 'Content-Type': 'multipart/related; boundary=' + b },
       body: `--${b}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${meta}\r\n--${b}\r\nContent-Type: application/json\r\n\r\n${body}\r\n--${b}--`,
@@ -251,16 +254,22 @@
     const mine = session;
     const alive = () => { if (mine !== session) throw new SyncError('', { stopped: true }); };
     const files = await listFiles();
-    const docs = await Promise.all(files.map((f) => readFile(f.id)));
     alive();
+    const known = files.length === 1 && seen && seen.id === files[0].id && seen.version === files[0].version;
+    if (known && !dirty) return;
+    const docs = known ? [seen.doc] : await Promise.all(files.map((f) => readFile(f.id)));
+    alive();
+    dirty = false;
     const r = await applyRemote(docs);
     if (r.changed && hooks.onSynced) hooks.onSynced(r.moved);
     if (!files.length || files.length > 1 || stable(r.merged) !== stable(docs[0])) {
       alive();
-      await writeFile(files.length ? files[0].id : null, r.merged);
+      const f = await (await writeFile(files.length ? files[0].id : null, r.merged)).json();
+      alive();
+      seen = { id: f.id, version: f.version, doc: r.merged };
       // Deux appareils connectés en même temps ont pu créer chacun un fichier : on n'en garde qu'un.
       for (const f of files.slice(1)) await drive(`${DRIVE}/files/${f.id}`, { method: 'DELETE' }).catch(() => {});
-    }
+    } else seen = { id: files[0].id, version: files[0].version, doc: docs[0] };
     alive();
     if (!acc.email) {
       const u = await drive(`${DRIVE}/about?fields=user(emailAddress)`).then((x) => x.json()).catch(() => null);
@@ -273,6 +282,7 @@
   let timerAt = 0;
   function soon(ms = PUSH_DELAY) {
     if (!acc.connected || acc.needsLogin) return;
+    if (document.hidden) ms = Math.min(ms, 200); // l'app peut être fermée d'un instant à l'autre
     const at = Date.now() + ms;
     if (timer && timerAt <= at) return; // déjà prévu plus tôt
     clearTimeout(timer);
@@ -290,6 +300,7 @@
       .then(() => { error = ''; save({ lastSync: Date.now(), needsLogin: false }); })
       .catch((e) => {
         if (e.stopped || mine !== session) return;
+        dirty = true;
         if (!(e instanceof SyncError)) console.error('sync', e);
         error = e instanceof SyncError ? e.message : 'Synchronisation impossible.';
         if (e.needsLogin) save({ needsLogin: true });
@@ -340,6 +351,8 @@
     },
     async signOut() {
       session++;
+      dirty = true;
+      seen = null;
       clearTimeout(timer);
       timer = null;
       error = '';
@@ -350,7 +363,7 @@
     },
     start(h) {
       hooks = h;
-      MR.onDataChange = () => soon();
+      MR.onDataChange = () => { dirty = true; soon(); };
       now();
       // Retour dans l'app : récupère ce qui a été lu ailleurs. Mise en arrière-plan : envoie tout de suite.
       let lastResume = 0;
@@ -359,7 +372,13 @@
         lastResume = Date.now();
         now();
       });
-      document.addEventListener('visibilitychange', () => { if (document.hidden && timer) now(); });
+      document.addEventListener('visibilitychange', () => {
+        if (!document.hidden) return;
+        MR.reader.flush();
+        if (dirty && !acc.needsLogin) now();
+      });
+      g.addEventListener('online', () => { if (!acc.needsLogin) now(); });
+      setInterval(() => { if (!document.hidden && navigator.onLine && !acc.needsLogin && !running) now(); }, POLL);
       // Site : prépare la connexion, pour que la fenêtre Google s'ouvre dès le toucher.
       if (!native() && WEB_CLIENT_ID && (!acc.connected || acc.needsLogin)) loadGis().catch(() => {});
     },

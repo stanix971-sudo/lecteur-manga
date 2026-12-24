@@ -38,7 +38,7 @@ Sources : **MangaDex** (API officielle, FR/EN…), **Anime-Sama** (scans VF), **
 
 ## Synchronisation avec un compte Google
 
-Les données sont enregistrées dans le Google Drive de la personne connectée, dans un espace réservé à l'app (`appDataFolder`). Il n'y a pas de serveur, et l'app ne peut pas voir les autres fichiers du Drive. Entre deux appareils, l'action la plus récente gagne.
+Les données sont enregistrées dans le Google Drive de la personne connectée, dans un espace réservé à l'app (`appDataFolder`). Il n'y a pas de serveur, et l'app ne peut pas voir les autres fichiers du Drive. Entre deux appareils, l'action la plus récente gagne. Tout est automatique : envoi environ 10 s après une page lue et en quittant l'app, réception à l'ouverture puis toutes les minutes.
 
 À configurer une seule fois dans la [console Google Cloud](https://console.cloud.google.com/) :
 

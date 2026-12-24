@@ -1113,6 +1113,7 @@
     // Lecture en cours, pour proposer la position venue d'un autre appareil.
     current: () => (S ? { key: S.key, chapterId: S.chapter.id, page: Math.min(S.page, S.pages.urls.length - 1) } : null),
     goTo,
+    flush: () => saveProgress(true),
     handleBack,
     neighbor,
   };
