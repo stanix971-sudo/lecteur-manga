@@ -33,7 +33,19 @@ Sources : **MangaDex** (API officielle, FR/EN…), **Anime-Sama** (scans VF), **
   - luminosité, fond noir / gris / blanc, espacement des pages, écran toujours allumé, économie de données ;
   - progression enregistrée à la page près.
 - Notifications de nouveaux chapitres en arrière-plan (environ toutes les 30 min, selon Android) pour MangaDex, Anime-Sama et FMTeam ; Asura est vérifié à l'ouverture de l'app.
+- Synchronisation entre appareils avec un compte Google (Réglages) : historique, page en cours, chapitres lus et séries suivies.
 - Sauvegarde / restauration des données (Réglages).
+
+## Synchronisation avec un compte Google
+
+Les données sont enregistrées dans le Google Drive de la personne connectée, dans un espace réservé à l'app (`appDataFolder`). Il n'y a pas de serveur, et l'app ne peut pas voir les autres fichiers du Drive. Entre deux appareils, l'action la plus récente gagne.
+
+À configurer une seule fois dans la [console Google Cloud](https://console.cloud.google.com/) :
+
+1. Créer un projet, puis activer **Google Drive API**.
+2. Dans *Google Auth Platform*, renseigner le nom de l'app et l'e-mail, choisir l'audience **Externe**, puis **Publier l'application**. Le seul accès demandé (`drive.appdata`) est classé « non sensible » par Google.
+3. *Clients → Créer un client → Android* : nom de paquet `com.lecteurmanga.app`, empreinte SHA-1 `A7:6E:CF:75:C8:76:9A:75:87:21:DB:0D:C4:2E:F1:DF:08:97:F8:57` (certificat de `signing.jks`). Rien à copier dans le code.
+4. Facultatif, pour le site web : *Créer un client → Application Web*, origine JavaScript `https://stanix971-sudo.github.io`, puis mettre l'identifiant client dans `WEB_CLIENT_ID` (`web/js/sync.js`).
 
 ## Structure
 
@@ -42,10 +54,11 @@ web/                 Interface (HTML/CSS/JS sans compilation) publiée sur GitHu
   js/core.js         Stockage local (IndexedDB), réglages, bibliothèque, progression
   js/net.js          Réseau : client HTTP natif dans l'app, proxy optionnel dans un navigateur
   js/source-*.js     Sources (mangadex, animesama, fmteam, asura, wp = sites WordPress/Next.js, more = Ninko Comics et MangaBuddy). Ajouter une source = un nouveau fichier avec la même interface
+  js/sync.js         Compte Google et synchronisation entre appareils (fusion, Google Drive)
   js/reader.js       Lecteur
   js/app.js          Écrans et navigation
 www/                 Fichiers embarqués dans l'APK (page hors connexion, tâche de fond)
-android-overrides/   Code Android ajouté (plein écran immersif, écran allumé)
+android-overrides/   Code Android ajouté (plein écran, traduction, mise à jour, compte Google)
 .github/workflows/   pages.yml (site) et android.yml (APK signé + Release)
 ```
 
@@ -53,6 +66,8 @@ android-overrides/   Code Android ajouté (plein écran immersif, écran allumé
 
 ```bash
 npx http-server web -p 8080   # aperçu de l'interface
+npm install --no-save playwright && npx playwright install chromium
+npm run test:sync             # synchronisation : deux appareils simulés, faux Google Drive
 ```
 
 L'APK est signé avec la clé chiffrée `android-overrides/signing.jks`, dont le mot de passe est le secret `KEYSTORE_PASSWORD` du dépôt (*Settings → Secrets and variables → Actions*). Toujours garder la même clé : un APK signé avec une autre clé ne s'installe pas par-dessus l'ancien.

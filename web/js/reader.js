@@ -63,6 +63,8 @@
       pages = await source.pages(r.chapterId, s.dataSaver);
       if (token !== openToken) return;
       const prefs = await seriesPrefs(key);
+      await MR.sync.settle(2500); // position venue d'un autre appareil
+      if (token !== openToken) return;
       const prog = await MR.progress.get(key);
       const cp = prog.chapters[chapter.id] || {};
       let start = 0;
@@ -322,6 +324,9 @@
     const run = () => {
       const n = st.pages.urls.length;
       const page = Math.min(st.page, n - 1);
+      // Sans changement de page, ne rien réécrire : un autre appareil a pu avancer entre-temps.
+      if (st.savedPage === page) return;
+      st.savedPage = page;
       MR.progress.savePage(st.key, st.chapter, page, n);
       MR.history.push({ key: st.key, title: st.manga.title, cover: st.manga.cover, chapterId: st.chapter.id, label: st.chapter.label, page, total: n });
     };
@@ -1105,6 +1110,9 @@
     open,
     close,
     isOpen: () => !root.hidden,
+    // Lecture en cours, pour proposer la position venue d'un autre appareil.
+    current: () => (S ? { key: S.key, chapterId: S.chapter.id, page: Math.min(S.page, S.pages.urls.length - 1) } : null),
+    goTo,
     handleBack,
     neighbor,
   };

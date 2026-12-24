@@ -292,6 +292,18 @@ await step('Réglages : bouton Télécharger le modèle de traduction', async ()
   if (!/^Prêt/.test(t)) throw new Error(t);
   return t;
 }, 620000);
+await step('Compte Google : module présent, rien sans connexion', async () => {
+  await go('#/reglages');
+  await waitSel('#btn-gsign:not([disabled])');
+  const code = await page.evaluate(() => MR.native.googleToken().then(() => 'jeton inattendu', (e) => e.code));
+  if (code !== 'NEEDS_LOGIN') throw new Error('réponse : ' + code);
+  // Le choix du compte s'ouvre ; le fermer annule proprement.
+  await page.click('#btn-gsign');
+  await page.waitForTimeout(4000);
+  device.shell('input keyevent 4');
+  await page.waitForFunction(() => !MR.sync.state().busy, null, { timeout: 30000 });
+  return await page.evaluate(() => MR.sync.state().error);
+});
 await step('Mise à jour : téléchargement par l’app', async () => {
   const r = await page.evaluate(async () => {
     if (!MR.native.hasUpdater()) throw new Error('module de mise à jour absent');

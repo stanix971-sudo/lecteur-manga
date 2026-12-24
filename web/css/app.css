@@ -23,6 +23,7 @@ button { font: inherit; color: inherit; }
 svg { width: 24px; height: 24px; fill: currentColor; flex: none; }
 [hidden] { display: none !important; }
 .muted { color: var(--muted); }
+.sync-err { color: #ff8a7a; }
 .small { font-size: 13px; }
 .center { text-align: center; }
 
