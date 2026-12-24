@@ -639,6 +639,8 @@
     $('#contact-topic').onchange = (e) => (contactDraft.topic = e.target.value);
     $('#contact-text').oninput = (e) => (contactDraft.text = e.target.value);
     $('#contact-reply').oninput = (e) => (contactDraft.reply = e.target.value);
+    // Garde le clavier ouvert pendant l'appui : s'il se fermait, la page bougerait sous le doigt et l'appui serait perdu.
+    $('#btn-contact').onmousedown = (e) => e.preventDefault();
     $('#btn-contact').onclick = async (e) => {
       const btn = e.currentTarget;
       const text = contactDraft.text.trim();
