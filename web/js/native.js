@@ -135,6 +135,13 @@
       return P('Translator').translateImage({ image: base64, from, to });
     },
 
+    // Compte Google (APK avec le module GoogleAuth) : le jeton d'accès est géré par les services Google Play.
+    hasGoogleAuth: () => !!P('GoogleAuth'),
+    googleSignIn: () => P('GoogleAuth').signIn(),
+    googleToken: () => P('GoogleAuth').token(),
+    googleClearToken: (token) => P('GoogleAuth').clearToken({ token }),
+    googleSignOut: () => P('GoogleAuth').signOut(),
+
     async requestNotifications() {
       const br = P('BackgroundRunner');
       if (br) {

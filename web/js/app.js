@@ -269,6 +269,7 @@
     items.sort(sorters[libSort] || sorters.recent);
     const cont = hist.slice(0, 12);
     view.innerHTML = `${browserBanner()}
+      ${MR.sync.state().needsLogin ? `<div class="banner"><strong>Synchronisation en pause</strong><p>Google demande de confirmer ta connexion pour continuer.</p><button class="btn primary" id="btn-relogin">Reprendre</button></div>` : ''}
       ${MR.apkUpdate ? `<div class="banner"><strong>Mise à jour de l'app disponible (${esc(MR.apkUpdate.latest)})</strong><p>Installe-la pour profiter des dernières nouveautés.</p><button class="btn primary" id="btn-apk-upd">Mettre à jour</button></div>` : ''}
       ${cont.length ? `<section><h2 class="sec">Reprendre la lecture</h2><div class="hscroll">
         ${cont.map((h) => `<a class="resume" href="${MR.link.read(h.key, h.chapterId)}">
@@ -280,6 +281,8 @@
         : `<div class="empty"><p>Ta bibliothèque est vide.</p><p class="muted">Va dans <b>Explorer</b>, ouvre une série et appuie sur <b>Suivre</b> pour être prévenu des nouveaux chapitres.</p><a class="btn primary" href="#/explorer">Explorer</a></div>`}
       </section>`;
     hydrate();
+    const relogin = $('#btn-relogin');
+    if (relogin) relogin.onclick = () => MR.sync.signIn();
     const upd = $('#btn-apk-upd');
     if (upd) upd.onclick = () => showApkUpdate(MR.apkUpdate);
     $('#btn-check').onclick = async (e) => {
@@ -483,6 +486,9 @@
     const info = await MR.native.appInfo();
     if (g !== viewGen) return;
     view.innerHTML = `
+      <h2 class="sec">Compte et synchronisation</h2>
+      <div class="card-box" id="sync-box"></div>
+
       <h2 class="sec">Langues des chapitres</h2>
       <div class="card-box"><p class="muted small">Dans l'ordre de préférence : la première langue cochée est prioritaire.</p>
         <div class="chips wrap" id="langs">${LANGS.map((l) => `<button class="chip ${s.langs.includes(l) ? 'on' : ''}" data-l="${l}">${flag(l)} ${LANG_NAMES[l]}${s.langs.includes(l) ? ` <b>${s.langs.indexOf(l) + 1}</b>` : ''}</button>`).join('')}</div></div>
@@ -537,6 +543,7 @@
         <p class="muted small center">Contenus fournis par MangaDex. Le site se met à jour automatiquement depuis GitHub.</p>
       </div>`;
 
+    paintSync();
     $$('[data-set]').forEach((el) => {
       const name = el.dataset.set;
       if (name.startsWith('rating_')) {
@@ -611,6 +618,55 @@
     };
   }
 
+  // ---------- Compte Google et synchronisation ----------
+  function paintSync() {
+    const box = $('#sync-box');
+    if (!box) return;
+    const st = MR.sync.state();
+    if (!st.connected) {
+      box.innerHTML = `<p class="muted small">Connecte ton compte Google pour retrouver ton historique, tes séries suivies et ta page en cours sur tes autres appareils. Les données restent dans ton propre Google Drive, dans un espace réservé à l'app.</p>
+        ${st.available
+          ? `<button class="btn block primary" id="btn-gsign" ${st.busy ? 'disabled' : ''}>${st.busy ? 'Connexion…' : 'Se connecter avec Google'}</button>`
+          : `<p class="muted small">${MR.net.native ? "Mets d'abord l'application à jour (plus bas, « Rechercher une mise à jour de l'app »)." : "La connexion Google n'est pas encore activée sur le site. Utilise l'application Android."}</p>`}
+        ${st.error ? `<p class="small sync-err">${esc(st.error)}</p>` : ''}`;
+    } else {
+      const when = st.busy ? 'Synchronisation en cours…' : st.lastSync ? 'Synchronisé ' + ago(st.lastSync) : 'Pas encore synchronisé';
+      box.innerHTML = `<div class="set-row"><span>${esc(st.email || 'Compte Google connecté')}<small>${when}</small></span>
+          <button class="btn small" id="btn-gout">Déconnecter</button></div>
+        ${st.error ? `<p class="small sync-err">${esc(st.error)}</p>` : ''}
+        <button class="btn block ${st.needsLogin ? 'primary' : ''}" id="btn-gsync" ${st.busy ? 'disabled' : ''}>${st.needsLogin ? 'Reprendre la synchronisation' : 'Synchroniser maintenant'}</button>`;
+    }
+    const on = (sel, fn) => { const b = $(sel); if (b) b.onclick = fn; };
+    on('#btn-gsign', () => MR.sync.signIn());
+    on('#btn-gsync', () => (MR.sync.state().needsLogin ? MR.sync.signIn() : MR.sync.now()));
+    on('#btn-gout', () => sheet('Déconnecter ce compte ?', [
+      { label: 'Déconnecter (les données restent sur cet appareil)', onClick: () => MR.sync.signOut() },
+      { label: 'Annuler', onClick: () => {} },
+    ]));
+  }
+
+  // Des données d'un autre appareil viennent d'arriver.
+  async function onSynced(moved) {
+    refreshDot();
+    MR.native.syncBackground();
+    const cur = MR.reader.current();
+    if (MR.reader.isOpen()) {
+      if (!cur || !moved.includes(cur.key)) return;
+      const last = (await MR.progress.get(cur.key)).last;
+      if (!last || (last.chapterId === cur.chapterId && last.page === cur.page) || document.querySelector('.sheet-wrap')) return;
+      const same = last.chapterId === cur.chapterId;
+      sheet('Tu as continué sur un autre appareil', [
+        { label: `Reprendre : ${same ? '' : (last.label || 'autre chapitre') + ', '}page ${last.page + 1}`, active: true, onClick: () => {
+          if (same) MR.reader.goTo(last.page);
+          else location.replace(MR.link.read(cur.key, last.chapterId, '?p=' + last.page));
+        } },
+        { label: 'Rester ici', onClick: () => {} },
+      ]);
+      return;
+    }
+    if (['library', 'history', 'manga'].includes(route().name) && !document.querySelector('.sheet-wrap')) render();
+  }
+
   async function backupDialog() {
     const keys = await MR.kv.keys();
     const data = {};
@@ -654,7 +710,7 @@
     if (g !== viewGen || route().id !== id) return;
     // Met à jour la bibliothèque et efface le badge « nouveau ».
     if (await MR.library.has(key)) {
-      await MR.library.update(key, { title: m.title, cover: m.cover, origLang: m.origLang, newCount: 0 });
+      await MR.library.update(key, { title: m.title, cover: m.cover, origLang: m.origLang, newCount: 0, seenAt: Date.now() });
       refreshDot();
     }
     if (g !== viewGen) return;
@@ -891,7 +947,10 @@
       MR.reader.open(r);
       return;
     }
-    if (MR.reader.isOpen()) MR.reader.close();
+    if (MR.reader.isOpen()) {
+      MR.reader.close();
+      MR.sync.soon(1500);
+    }
     const key = location.hash || '#/';
     lastKey = key;
     $$('#tabs a').forEach((a) => a.classList.toggle('on', a.dataset.tab === r.name));
@@ -927,6 +986,7 @@
     await render();
     refreshDot();
     MR.onLibraryChange = () => refreshDot();
+    MR.sync.start({ onStatus: paintSync, onSynced });
 
     // Service worker uniquement dans le navigateur (l'app Android charge toujours la dernière version).
     const inApp = /LecteurMangaApp/.test(navigator.userAgent) || MR.net.native;

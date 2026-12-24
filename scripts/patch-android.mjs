@@ -5,7 +5,7 @@ const build = parseInt(process.env.BUILD_NUMBER || '1', 10);
 const javaDir = 'android/app/src/main/java/com/lecteurmanga/app';
 
 // 1. Code natif (plein écran immersif, écran allumé)
-for (const f of ['MainActivity.java', 'ImmersivePlugin.java', 'TranslatorPlugin.java', 'UpdaterPlugin.java']) {
+for (const f of ['MainActivity.java', 'ImmersivePlugin.java', 'TranslatorPlugin.java', 'UpdaterPlugin.java', 'GoogleAuthPlugin.java']) {
   fs.copyFileSync(`android-overrides/${f}`, `${javaDir}/${f}`);
 }
 
@@ -20,6 +20,11 @@ if (!g.includes('com.google.mlkit:language-id')) {
     implementation 'com.google.mlkit:text-recognition:16.0.1'
     implementation 'com.google.mlkit:translate:17.0.3'
     implementation 'com.google.mlkit:language-id:17.0.6'`);
+}
+// Connexion au compte Google (synchronisation de la lecture)
+if (!g.includes('play-services-auth')) {
+  g = g.replace(/dependencies\s*\{/, (m) => `${m}
+    implementation 'com.google.android.gms:play-services-auth:22.0.0'`);
 }
 // APK plus léger : uniquement les processeurs des téléphones Android (ARM)
 if (!g.includes('abiFilters') && !process.env.E2E) {

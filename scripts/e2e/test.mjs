@@ -88,7 +88,7 @@ for (const s of sources) {
       if (r.en) englishChapters.push({ s, mangaId: r.mangaId, chapterId: r.en });
     } else ko(`Source ${s}`, JSON.stringify(r));
   } catch (e) {
-    (MAYBE_BLOCKED.has(s) && /HTTP 403|anti-robot/.test(String(e.message)) ? warn : ko)(`Source ${s}`, String(e.message || e).slice(0, 300));
+    (MAYBE_BLOCKED.has(s) && /HTTP 403|anti-robot/.test(String(e.message)) ? warn : ko)(`Source ${s}`, String(e.message || e).slice(0, 900));
   }
 }
 
@@ -115,7 +115,7 @@ try {
   const txt = (r.blocks || []).map((b) => `${b.text} => ${b.translated}`).join(' | ');
   (r.blocks || []).length ? ok('Traduction d’une image de test', `${r.blocks.length} bulles en ${r.ms} ms (modèle ${r.prepareMs} ms) : ${txt}`) : ko('Traduction d’une image de test', JSON.stringify(r));
 } catch (e) {
-  ko('Traduction d’une image de test', String(e.message || e).slice(0, 300));
+  ko('Traduction d’une image de test', String(e.message || e).slice(0, 900));
   try { page = await connect(); } catch (e2) { log('reconnexion impossible', e2.message); }
 }
 
@@ -192,7 +192,7 @@ async function step(name, fn, ms = 90000) {
     const info = await withTimeout(fn(), ms, name);
     ok(name, info || '');
   } catch (e) {
-    ko(name, String(e.message || e).slice(0, 300));
+    ko(name, String(e.message || e).slice(0, 900));
     try { await page.evaluate(() => 1); } catch (e2) { try { page = await connect(); watchErrors(page); } catch (e3) { log('reconnexion impossible', e3.message); } }
   }
 }
@@ -265,13 +265,30 @@ await step('Bouton Actualiser (images manquantes)', async () => {
   return await page.evaluate(() => (document.querySelector('#toast') || {}).textContent || 'ok');
 });
 await step('Panneau des chapitres (depuis la droite)', async () => {
-  await page.evaluate(() => document.querySelector('#rd-chs').click());
-  await page.waitForFunction(() => document.querySelector('.rd-drawer-wrap.open .rd-dr-ch.on'), null, { timeout: 20000 });
-  const r = await page.evaluate(() => `${document.querySelectorAll('.rd-dr-ch').length} chapitres, actuel : ${document.querySelector('.rd-dr-ch.on .rd-dr-t').textContent}`);
-  device.shell('input keyevent 4'); // le retour Android ferme le panneau sans quitter le lecteur
-  await page.waitForFunction(() => !document.querySelector('.rd-drawer-wrap.open'), null, { timeout: 20000 });
-  if (!(await page.evaluate(() => document.body.classList.contains('reading')))) throw new Error('le retour a quitté le lecteur');
-  return r;
+  // Journal des retours reçus par la page : explique un échec intermittent.
+  await page.evaluate(() => {
+    const t0 = Date.now();
+    const log = (window.__retours = []);
+    const note = (x) => log.push(`${Date.now() - t0} ms ${x}`);
+    const hb = MR.reader.handleBack;
+    MR.reader.handleBack = () => { const r = hb(); note('retour Android, panneau fermé : ' + r); return r; };
+    const back = history.back;
+    history.back = function () { note('history.back ' + new Error().stack.split('\n').slice(2, 4).map((l) => l.trim().slice(0, 90)).join(' < ')); return back.call(history); };
+    document.addEventListener('keydown', (e) => note('touche ' + e.key), true);
+    window.addEventListener('hashchange', () => note('adresse ' + location.hash.slice(0, 30)));
+  });
+  let r = '';
+  for (let i = 1; i <= 8; i++) {
+    await page.evaluate(() => { window.__retours.push('ouverture'); document.querySelector('#rd-chs').click(); });
+    await page.waitForFunction(() => document.querySelector('.rd-drawer-wrap.open .rd-dr-ch.on'), null, { timeout: 20000 });
+    r = await page.evaluate(() => `${document.querySelectorAll('.rd-dr-ch').length} chapitres, actuel : ${document.querySelector('.rd-dr-ch.on .rd-dr-t').textContent}`);
+    await device.shell('input keyevent 4'); // le retour Android ferme le panneau sans quitter le lecteur
+    await page.waitForFunction(() => !document.querySelector('.rd-drawer-wrap.open'), null, { timeout: 20000 });
+    if (!(await page.evaluate(() => document.body.classList.contains('reading')))) {
+      throw new Error(`le retour a quitté le lecteur (essai ${i}) : ` + (await page.evaluate(() => window.__retours.slice(-8).join(' | '))));
+    }
+  }
+  return r + ', 8 retours';
 });
 await step('Chapitre suivant', async () => {
   const before = await page.evaluate(() => location.hash);
@@ -318,6 +335,18 @@ await step('Réglages : bouton Télécharger le modèle de traduction', async ()
   if (!/^Prêt/.test(t)) throw new Error(t);
   return t;
 }, 620000);
+await step('Compte Google : module présent, rien sans connexion', async () => {
+  await go('#/reglages');
+  await waitSel('#btn-gsign:not([disabled])');
+  const code = await page.evaluate(() => MR.native.googleToken().then(() => 'jeton inattendu', (e) => e.code));
+  if (code !== 'NEEDS_LOGIN') throw new Error('réponse : ' + code);
+  // Le choix du compte s'ouvre ; le fermer annule proprement.
+  await page.click('#btn-gsign');
+  await page.waitForTimeout(4000);
+  device.shell('input keyevent 4');
+  await page.waitForFunction(() => !MR.sync.state().busy, null, { timeout: 30000 });
+  return await page.evaluate(() => MR.sync.state().error);
+});
 await step('Mise à jour : téléchargement par l’app', async () => {
   const r = await page.evaluate(async () => {
     if (!MR.native.hasUpdater()) throw new Error('module de mise à jour absent');

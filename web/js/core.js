@@ -33,8 +33,37 @@
     set: (k, v) => tx('readwrite', (s) => s.put(v, k)),
     del: (k) => tx('readwrite', (s) => s.delete(k)),
     keys: () => tx('readonly', (s) => s.getAllKeys()),
+    // Lit tout, puis écrit ce que renvoie fn, dans une seule transaction (rien ne peut s'intercaler).
+    async atomic(fn) {
+      const db = await openDB();
+      return new Promise((resolve, reject) => {
+        const t = db.transaction(STORE, 'readwrite');
+        const s = t.objectStore(STORE);
+        const keys = s.getAllKeys();
+        const vals = s.getAll();
+        let out;
+        vals.onsuccess = () => {
+          try {
+            out = fn(new Map(keys.result.map((k, i) => [k, vals.result[i]])));
+            for (const [k, v] of Object.entries(out.puts)) s.put(v, k);
+          } catch (e) { reject(e); t.abort(); }
+        };
+        t.oncomplete = () => resolve(out);
+        t.onerror = () => reject(t.error);
+        t.onabort = () => reject(t.error);
+      });
+    },
   };
   MR.kv = kv;
+
+  // Prévient la synchronisation qu'une donnée de lecture a changé.
+  const changed = () => { if (MR.onDataChange) MR.onDataChange(); };
+  // Suppressions datées, pour qu'un autre appareil ne fasse pas réapparaître l'élément.
+  async function bury(kind, key) {
+    const t = (await kv.get('tombs')) || {};
+    t[kind] = Object.assign({}, t[kind], { [key]: Date.now() });
+    await kv.set('tombs', t);
+  }
 
   // ---------- Réglages ----------
   const DEFAULTS = {
@@ -92,6 +121,7 @@
       lib[entry.key] = Object.assign({ addedAt: Date.now(), newCount: 0 }, lib[entry.key] || {}, entry);
       await kv.set('library', lib);
       if (MR.onLibraryChange) MR.onLibraryChange(lib);
+      changed();
       return lib[entry.key];
     },
     async update(key, patch) {
@@ -100,13 +130,16 @@
       Object.assign(lib[key], patch);
       await kv.set('library', lib);
       if (MR.onLibraryChange) MR.onLibraryChange(lib);
+      if (patch.lastReadAt || patch.seenAt) changed();
       return lib[key];
     },
     async remove(key) {
       const lib = await this.all();
       delete lib[key];
+      await bury('lib', key);
       await kv.set('library', lib);
       if (MR.onLibraryChange) MR.onLibraryChange(lib);
+      changed();
     },
   };
 
@@ -121,10 +154,14 @@
       c.page = page;
       c.total = total;
       c.at = Date.now();
-      if (total && page >= total - 1) c.read = true;
+      if (total && page >= total - 1 && !c.read) {
+        c.read = true;
+        c.readAt = c.at;
+      }
       p.chapters[chapter.id] = c;
       p.last = { chapterId: chapter.id, label: chapter.label, num: chapter.num, page, total, at: Date.now() };
       await kv.set('prog:' + key, p);
+      changed();
       return p;
     },
     async setRead(key, chapterIds, read) {
@@ -132,10 +169,15 @@
       for (const id of chapterIds) {
         const c = p.chapters[id] || {};
         c.read = !!read;
-        if (!read) c.page = 0;
+        c.readAt = Date.now();
+        if (!read) {
+          c.page = 0;
+          c.at = c.readAt;
+        }
         p.chapters[id] = c;
       }
       await kv.set('prog:' + key, p);
+      changed();
       return p;
     },
   };
@@ -150,10 +192,13 @@
       h = h.filter((x) => x.key !== item.key);
       h.unshift(Object.assign({ at: Date.now() }, item));
       await kv.set('history', h.slice(0, 60));
+      changed();
     },
     async remove(key) {
       const h = (await this.all()).filter((x) => x.key !== key);
+      await bury('hist', key);
       await kv.set('history', h);
+      changed();
     },
   };
 
