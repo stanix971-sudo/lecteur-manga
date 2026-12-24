@@ -221,6 +221,7 @@ try {
   });
   await test('sans configuration : aucune trace des avis', async () => {
     const page = await browser.newPage();
+    await page.addInitScript(() => { window.MR = { firebase: { project: '', key: '' } }; });
     await page.goto(base + '#/reglages');
     await page.waitForSelector('#btn-cache');
     assert.equal(await page.locator('text=Modération des avis').count(), 0);

@@ -7,7 +7,7 @@
   const MR = (g.MR = g.MR || {});
 
   // Projet Firebase (public, pas un secret). Vide = avis masqués partout.
-  const CONFIG = MR.firebase || { project: '', key: '' };
+  const CONFIG = MR.firebase || { project: 'lecteur-manga', key: 'AIzaSyC9EZo3OHcUZFW4PAXfakkqMsqhnb8rOOQ' };
 
   const DOCS = `projects/${CONFIG.project}/databases/(default)/documents`;
   const API = 'https://firestore.googleapis.com/v1/';
