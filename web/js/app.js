@@ -1035,6 +1035,8 @@
       <p class="muted small">Ton pseudo, ta note et ton commentaire seront visibles par tous. Évite ton vrai nom.</p>
       <button class="btn primary block" id="rv-send">Publier</button>`, 'Annuler');
     const wrap = $('#rv-send').closest('.sheet-wrap');
+    // Garde le clavier ouvert pendant l'appui sur un bouton : s'il se fermait, la fenêtre bougerait sous le doigt et l'appui serait perdu.
+    wrap.onmousedown = (e) => { if (e.target.closest('button')) e.preventDefault(); };
     const keep = () => reviewDrafts.set(key, d);
     const paint = () => $$('[data-score]', wrap).forEach((b) => { b.classList.toggle('on', +b.dataset.score <= d.score); b.setAttribute('aria-pressed', +b.dataset.score === d.score); });
     paint();

@@ -326,6 +326,38 @@ await step('Réglages : affichage, option et sauvegarde', async () => {
   await page.click('[data-close]');
   return 'sauvegarde de ' + len + ' caractères';
 });
+await step('Avis : étoile et Publier avec le clavier ouvert', async () => {
+  // Lecture et envoi sont remplacés : le test n'écrit rien dans la vraie base.
+  await page.evaluate(() => {
+    Object.assign(MR.reviews, {
+      summary: async () => ({ count: 0, avg: 0 }), list: async () => [], mine: async () => null,
+      publish: async (key, r) => { window.__avis = r; },
+    });
+  });
+  const TIMES = 6; // le premier essai se fait souvent sans clavier affiché
+  const failed = [];
+  for (let i = 1; i <= TIMES; i++) {
+    await go('#/maj');
+    await waitSel('#btn-check');
+    await go('#/avis/mangadex/essai');
+    await waitSel('#rv-edit');
+    await page.evaluate(() => { window.__avis = null; });
+    await page.click('#rv-edit');
+    await page.fill('#rv-name', 'Essai');
+    await page.fill('#rv-text', 'Texte');
+    await page.click('.sheet [data-score="4"]');
+    await page.fill('#rv-text', 'Texte ' + i);
+    await page.click('#rv-send');
+    try {
+      await page.waitForFunction((n) => window.__avis && window.__avis.score === 4 && window.__avis.text === 'Texte ' + n && !document.querySelector('#rv-send'), i, { timeout: 4000 });
+    } catch (e) {
+      failed.push(i);
+      log('avis, essai', i, JSON.stringify(await page.evaluate(() => ({ avis: window.__avis, toast: document.querySelector('#toast').textContent, etoiles: document.querySelectorAll('.sheet .stars .on').length }))));
+    }
+  }
+  if (failed.length) throw new Error(`essais en échec : ${failed.join(', ')} sur ${TIMES}`);
+  return `${TIMES} envois`;
+});
 await step('Réglages : contacter le créateur', async () => {
   // L'envoi est remplacé : le test n'écrit rien dans la vraie base. Le journal montre ce que reçoit la page en cas d'échec.
   await page.evaluate(() => {
