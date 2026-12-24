@@ -1,5 +1,5 @@
 /* Synchronisation entre appareils via le compte Google.
-   Les données (historique, progression, séries suivies) sont dans un fichier du Google Drive
+   Les données (historique, progression, séries suivies, identité anonyme des avis) sont dans un fichier du Google Drive
    de l'utilisateur, dans l'espace réservé à l'app (appDataFolder) : aucun serveur intermédiaire.
    Chaque appareil fusionne le fichier avec ses données, élément par élément : le plus récent gagne. */
 (function (g) {
@@ -70,6 +70,12 @@
     return r;
   }
 
+  // Identité anonyme des avis publics (reviews.js) : on garde toutes celles créées, et le dernier pseudo choisi.
+  const mergeWho = (a = {}, b = {}) => Object.assign(
+    { ids: mergeMaps(a.ids, b.ids, (x, y) => newer(x, y, (i) => i.at || 0)) },
+    pick(newer(a, b, (w) => w.nameAt || 0), ['name', 'nameAt']),
+  );
+
   function merge(a, b, now = Date.now()) {
     const tombs = {};
     for (const kind of ['lib', 'hist']) {
@@ -86,12 +92,12 @@
       .sort((x, y) => (y.at || 0) - (x.at || 0) || (x.key < y.key ? -1 : 1))
       .slice(0, HISTORY_MAX)
       .forEach((h) => { hist[h.key] = h; });
-    return { v: FORMAT, lib, hist, prog: mergeMaps(a.prog, b.prog, mergeProg), tombs };
+    return { v: FORMAT, lib, hist, prog: mergeMaps(a.prog, b.prog, mergeProg), who: mergeWho(a.who, b.who), tombs };
   }
 
   // Données locales (IndexedDB) → document synchronisé.
   function toDoc(map) {
-    const doc = { v: FORMAT, lib: map.get('library') || {}, hist: {}, prog: {}, tombs: map.get('tombs') || {} };
+    const doc = { v: FORMAT, lib: map.get('library') || {}, hist: {}, prog: {}, who: map.get('who'), tombs: map.get('tombs') || {} };
     for (const h of map.get('history') || []) doc.hist[h.key] = h;
     for (const [k, v] of map) if (String(k).startsWith('prog:')) doc.prog[k.slice(5)] = v;
     return merge(doc, {}); // normalise les champs
@@ -115,6 +121,7 @@
       puts.library = lib;
       puts.history = Object.values(merged.hist).sort((x, y) => (y.at || 0) - (x.at || 0));
       puts.tombs = merged.tombs;
+      puts.who = merged.who;
       for (const [k, p] of Object.entries(merged.prog)) if (stable(p) !== stable(local.prog[k])) puts['prog:' + k] = p;
     }
     // Séries dont la dernière lecture vient d'un autre appareil.

@@ -34,7 +34,20 @@ Application perso pour lire des mangas, manhwas et manhuas, suivre ses séries e
   - progression enregistrée à la page près.
 - Notifications de nouveaux chapitres en arrière-plan (environ toutes les 30 min, selon Android) pour MangaDex, Anime-Sama et FMTeam ; Asura est vérifié à l'ouverture de l'app.
 - Synchronisation entre appareils avec un compte Google (Réglages) : historique, page en cours, chapitres lus et séries suivies.
+- Avis publics sur chaque série : note sur 5, commentaire et pseudo, signalement et modération (à activer, voir [Avis publics](#avis-publics)).
 - Sauvegarde / restauration des données (Réglages).
+
+## Avis publics
+
+Les avis sont stockés dans Firestore (Firebase, offre gratuite Spark). Tant que `CONFIG` est vide dans `web/js/reviews.js`, ils sont masqués dans l'app. Pour les activer :
+
+1. Sur https://console.firebase.google.com, ajouter Firebase au projet Google Cloud existant.
+2. **Authentication** > *Sign-in method* : activer **Anonyme**.
+3. **Firestore Database** : créer la base (édition Standard, mode production, région européenne), puis coller `firebase/firestore.rules` dans l'onglet *Règles* et publier.
+4. **Paramètres du projet** : ajouter une application Web, puis reporter `projectId` et `apiKey` dans `CONFIG`. Ces deux valeurs sont publiques ; ce sont les règles qui protègent les données.
+5. Dans l'app, ouvrir Réglages > **Modération des avis** et copier l'identifiant. Dans Firestore, créer la collection `admins` avec un document vide portant cet identifiant : cet appareil devient modérateur.
+
+Test local, avec les vraies règles : `EMULATOR_JAR=… npm run test:avis` (voir `scripts/e2e/avis.mjs`).
 
 ## Sources
 

@@ -5,7 +5,8 @@
   "description": "Lecteur de manga / manhwa (MangaDex) - site web + application Android",
   "scripts": {
     "serve": "npx --yes http-server web -p 8080 -c-1",
-    "test:sync": "node scripts/e2e/sync.mjs"
+    "test:sync": "node scripts/e2e/sync.mjs",
+    "test:avis": "node scripts/e2e/avis.mjs"
   },
   "dependencies": {
     "@capacitor/android": "^9.0.0",
