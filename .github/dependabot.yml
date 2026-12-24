@@ -1,0 +1,11 @@
+# Propose une fois par mois les mises à jour des outils et des actions GitHub (figées par leur empreinte).
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: monthly }
+    groups: { actions: { patterns: ['*'] } }
+  - package-ecosystem: npm
+    directory: /
+    schedule: { interval: monthly }
+    groups: { npm: { patterns: ['*'] } }

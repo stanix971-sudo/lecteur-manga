@@ -250,7 +250,7 @@
     const s = MR.settings.get();
     const n = S.pages.urls.length;
     root.innerHTML = `
-      <div class="rd bg-${s.bg}" data-mode="${S.mode}">
+      <div class="rd bg-${esc(s.bg)}" data-mode="${esc(S.mode)}">
         <div class="rd-stage"></div>
         <div class="rd-dim" style="opacity:${(100 - s.brightness) / 100 * 0.85}"></div>
         <div class="rd-pnum" ${s.showPageNum ? '' : 'hidden'}></div>
@@ -537,7 +537,7 @@
     const s = MR.settings.get();
     const n = S.pages.urls.length;
     S.stage.className = 'rd-stage wt-stage';
-    S.stage.innerHTML = `<div class="wt" style="--gap:${s.pageGap}px">${Array.from({ length: n }, (_, i) =>
+    S.stage.innerHTML = `<div class="wt" style="--gap:${+s.pageGap}px">${Array.from({ length: n }, (_, i) =>
       `<div class="wt-page" data-i="${i}"><img alt="Page ${i + 1}"><span class="wt-ph">${i + 1}</span><div class="tr-layer"></div></div>`).join('')}
       <div class="wt-endwrap">${endCard()}</div></div>`;
     const wt = $('.wt', S.stage);
@@ -1062,7 +1062,7 @@
       <div class="sheet-title">Fond</div>
       ${seg('bg', [['black', 'Noir'], ['gray', 'Gris'], ['white', 'Blanc']], s.bg)}
       <div class="sheet-title">Luminosité</div>
-      <input type="range" min="20" max="100" value="${s.brightness}" id="rd-bright" class="block-range">
+      <input type="range" min="20" max="100" value="${esc(s.brightness)}" id="rd-bright" class="block-range">
       ${tog('tapZones', 'Zones de tapotement')}
       ${tog('autoNext', 'Chapitre suivant automatique')}
       ${tog('showPageNum', 'Numéro de page')}

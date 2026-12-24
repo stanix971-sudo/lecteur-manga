@@ -29,6 +29,14 @@ log('appareil', device.model(), device.serial());
 async function connect() {
   const webview = await device.webView({ pkg: PKG }, { timeout: 120000 });
   const page = await webview.page();
+  // Le waitForFunction de Playwright passe par eval(), que la politique de sécurité de l'app interdit : même attente avec evaluate().
+  page.waitForFunction = async (fn, arg, { timeout = 30000 } = {}) => {
+    for (const end = Date.now() + timeout; ; ) {
+      if (await page.evaluate(fn, arg)) return;
+      if (Date.now() > end) throw new Error('délai dépassé : ' + String(fn).slice(0, 120));
+      await new Promise((r) => setTimeout(r, 100));
+    }
+  };
   await page.waitForFunction(() => window.MR && window.MR.settings && window.MR.reader, null, { timeout: 120000 });
   return page;
 }
