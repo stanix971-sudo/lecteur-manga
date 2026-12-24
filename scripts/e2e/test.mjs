@@ -12,6 +12,16 @@ const ko = (name, info = '') => { results.push(['ÉCHEC', name, info]); log('FAI
 const warn = (name, info = '') => { results.push(['AVERT', name, info]); log('WARN', name, info); };
 const MAYBE_BLOCKED = new Set(['sushiscan', 'mangascantrad', 'mangasorigines', 'thunderscans', 'ninkocomics', 'mangabuddy']);
 fs.mkdirSync('e2e-out', { recursive: true });
+// Surveillance quotidienne des sources : on s'arrête après le test des sources.
+const SOURCES_ONLY = process.env.SOURCES_ONLY === '1';
+async function finish() {
+  try { await device.close(); } catch (e) { /* déjà fermé */ }
+  const report = results.map(([s, n, i]) => `${s.padEnd(6)} ${n}${i ? ' — ' + i : ''}`).join('\n');
+  fs.writeFileSync('e2e-out/rapport.txt', report + '\n');
+  fs.writeFileSync('e2e-out/rapport.json', JSON.stringify(results.map(([etat, nom, info]) => ({ etat, nom, info })), null, 2));
+  console.log('\n===== RAPPORT =====\n' + report + '\n===================');
+  process.exit(results.some(([s]) => s === 'ÉCHEC') ? 1 : 0);
+}
 
 const [device] = await android.devices();
 log('appareil', device.model(), device.serial());
@@ -34,9 +44,9 @@ const withTimeout = (p, ms, label) => Promise.race([p, new Promise((_, rej) => s
 // 1. Sources : liste -> fiche -> chapitres -> pages -> première image
 const sources = ['mangadex', 'animesama', 'fmteam', 'asura', 'sushiscan', 'mangascantrad', 'mangasorigines', 'poseidon', 'kingofshojo', 'thunderscans', 'ninkocomics', 'mangabuddy'];
 const englishChapters = [];
-for (const s of sources) {
-  try {
-    const r = await withTimeout(page.evaluate(async (s) => {
+// Un site peut être lent ou l'émulateur perdre le réseau un instant : chaque source a droit à un second essai.
+async function testSource(s) {
+  return withTimeout(page.evaluate(async (s) => {
       await MR.settings.set({ langs: ['fr', 'en'] });
       const so = MR.sources[s];
       const kind = so.kinds.find(([k]) => k === 'popular') ? 'popular' : so.kinds[0][0];
@@ -59,6 +69,20 @@ for (const s of sources) {
       }
       return out;
     }, s), 150000, s);
+}
+for (const s of sources) {
+  try {
+    let r;
+    try {
+      r = await testSource(s);
+      if (!(r.image > 1000)) throw new Error(JSON.stringify(r));
+    } catch (e1) {
+      if (/closed|crashed/i.test(String(e1.message))) page = await connect();
+      if (/HTTP 403|anti-robot/.test(String(e1.message))) throw e1;
+      log('second essai', s, String(e1.message || e1).slice(0, 200));
+      await new Promise((res) => setTimeout(res, 5000));
+      r = await testSource(s);
+    }
     if (r.image > 1000) {
       ok(`Source ${s}`, `${r.list} séries, « ${r.title} » : ${r.chapters} chapitres, ${r.pages} pages, image ${Math.round(r.image / 1024)} Ko`);
       if (r.en) englishChapters.push({ s, mangaId: r.mangaId, chapterId: r.en });
@@ -67,6 +91,8 @@ for (const s of sources) {
     (MAYBE_BLOCKED.has(s) && /HTTP 403|anti-robot/.test(String(e.message)) ? warn : ko)(`Source ${s}`, String(e.message || e).slice(0, 300));
   }
 }
+
+if (SOURCES_ONLY) await finish();
 
 // 2. Module de traduction appelé directement sur une image de test
 try {
@@ -323,8 +349,5 @@ await step('Mise à jour : téléchargement par l’app', async () => {
 }, 300000);
 pageErrors.length ? ko('Aucune erreur JavaScript', [...new Set(pageErrors)].slice(0, 5).join(' | ')) : ok('Aucune erreur JavaScript');
 
-await device.close();
-const report = results.map(([s, n, i]) => `${s.padEnd(6)} ${n}${i ? ' — ' + i : ''}`).join('\n');
-fs.writeFileSync('e2e-out/rapport.txt', report + '\n');
-console.log('\n===== RAPPORT =====\n' + report + '\n===================');
-process.exit(results.some(([s]) => s === 'ÉCHEC') ? 1 : 0);
+await finish();
+
