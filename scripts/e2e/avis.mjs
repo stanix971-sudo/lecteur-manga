@@ -341,6 +341,8 @@ try {
     await page.waitForTimeout(300);
     assert.equal(await page.evaluate(() => window.__pwned), undefined);
     assert.equal(refused.length, 1, refused.join('\n'));
+    // La traduction relit les images déjà chargées (adresses blob:).
+    assert.equal(await page.evaluate(async () => (await (await fetch(URL.createObjectURL(new Blob(['ok'])))).text())), 'ok');
   });
   await test('sans configuration : aucune trace des avis', async () => {
     const page = await browser.newPage();
