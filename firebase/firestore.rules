@@ -1,5 +1,5 @@
 rules_version = '2';
-// Droits sur les avis publics de Lecteur Manga. À coller dans la console Firebase :
+// Droits sur les avis publics et les messages au créateur de Lecteur Manga. À coller dans la console Firebase :
 // Firestore Database > Règles > Publier.
 service cloud.firestore {
   match /databases/{db}/documents {
@@ -61,6 +61,33 @@ service cloud.firestore {
         && request.resource.data.text == target(request.resource.data).text
         && request.resource.data.name == target(request.resource.data).name
         && request.resource.data.score == target(request.resource.data).score;
+    }
+
+    // Messages privés au créateur : lui seul les lit et les efface, personne ne les modifie.
+    match /messages/{id} {
+      function contact() { return getAfter(/databases/$(db)/documents/contacts/$(me())).data; }
+      function d() { return request.resource.data; }
+      allow read, delete: if isAdmin();
+      // Un message par envoi et un envoi toutes les 5 minutes : contacts/{uid} désigne ce message-ci.
+      allow create: if canWrite()
+        && contact().lastAt == request.time && contact().message == id
+        && d().keys().hasOnly(['author', 'topic', 'text', 'reply', 'version', 'at'])
+        && d().author == me()
+        && d().topic in ['probleme', 'idee', 'question', 'autre']
+        && d().text is string && d().text.size() > 0 && d().text.size() <= 1500
+        && d().reply is string && d().reply.size() <= 100
+        && d().version is string && d().version.size() <= 80
+        && d().at == request.time;
+    }
+    match /contacts/{uid} {
+      function valid() {
+        return request.auth != null && uid == me()
+          && request.resource.data.keys().hasOnly(['lastAt', 'message'])
+          && request.resource.data.message is string && request.resource.data.message.size() <= 40
+          && request.resource.data.lastAt == request.time;
+      }
+      allow create: if valid();
+      allow update: if valid() && request.time > resource.data.lastAt + duration.value(5, 'm');
     }
 
     match /users/{uid} {

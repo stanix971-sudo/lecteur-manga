@@ -533,8 +533,7 @@
         <button class="btn block" id="btn-check-now">Vérifier maintenant</button>
       </div>
 
-      <h2 class="sec">Contacter le créateur</h2>
-      <div class="card-box" id="contact-box"></div>
+      ${MR.contact.enabled ? '<h2 class="sec">Contacter le créateur</h2><div class="card-box" id="contact-box"></div>' : ''}
 
       <h2 class="sec">Application</h2>
       <div class="card-box">
@@ -626,31 +625,76 @@
   }
 
   // ---------- Contacter le créateur ----------
-  // Ouvre un ticket GitHub prérempli : rien n'est envoyé tant que la personne ne le publie pas elle-même.
-  const CONTACT_TOPICS = ['Un problème', 'Une idée', 'Une question', 'Autre'];
-  const CONTACT_MAX_URL = 6000; // GitHub refuse les adresses trop longues.
-  const contactDraft = { topic: CONTACT_TOPICS[0], text: '' };
+  const contactDraft = { topic: 'probleme', text: '', reply: '' }; // gardé si l'écran se redessine
   function paintContact(info) {
     const box = $('#contact-box');
     if (!box) return;
     box.innerHTML = `
-      <div class="set-row"><span>Sujet</span><select id="contact-topic" aria-label="Sujet">${CONTACT_TOPICS.map((t) => `<option ${t === contactDraft.topic ? 'selected' : ''}>${t}</option>`).join('')}</select></div>
-      <label class="set-col"><span>Ton message</span><textarea id="contact-text" class="contact-text" rows="5" maxlength="1500" placeholder="Écris ton message ici…">${esc(contactDraft.text)}</textarea></label>
-      <p class="muted small">Ton message sera <b>public</b> : n'y mets aucune information personnelle. Il faut un compte GitHub (gratuit). La page GitHub s'ouvre avec ton message et la version de l'app, et c'est là que tu confirmes l'envoi.</p>
-      <button class="btn block primary" id="btn-contact">Continuer sur GitHub</button>`;
+      <div id="contact-inbox"></div>
+      <div class="set-row"><span>Sujet</span><select id="contact-topic" aria-label="Sujet">${Object.entries(MR.contact.TOPICS).map(([k, l]) => `<option value="${k}" ${k === contactDraft.topic ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+      <label class="rv-field">Ton message<textarea id="contact-text" rows="5" maxlength="${MR.contact.LIMITS.text}">${esc(contactDraft.text)}</textarea></label>
+      <label class="rv-field">E-mail pour recevoir une réponse<input type="email" id="contact-reply" maxlength="${MR.contact.LIMITS.reply}" autocomplete="email" placeholder="Facultatif" value="${esc(contactDraft.reply)}"></label>
+      <p class="muted small">Ton message est privé : seul le créateur de l'app peut le lire. La version de l'app y est jointe. <a href="confidentialite.html#contact"><u>Confidentialité</u></a></p>
+      <button class="btn block primary" id="btn-contact">Envoyer</button>`;
     $('#contact-topic').onchange = (e) => (contactDraft.topic = e.target.value);
     $('#contact-text').oninput = (e) => (contactDraft.text = e.target.value);
-    $('#btn-contact').onclick = () => {
+    $('#contact-reply').oninput = (e) => (contactDraft.reply = e.target.value);
+    $('#btn-contact').onclick = async (e) => {
+      const btn = e.currentTarget;
       const text = contactDraft.text.trim();
-      if (!text) {
-        toast("Écris d'abord ton message.");
-        return $('#contact-text').focus();
-      }
-      const version = info ? `application Android ${info.version} (${info.build})` : 'site web';
-      const url = MR.native.newIssueUrl(`[Message] ${contactDraft.topic}`, `${text}\n\n---\nEnvoyé depuis Lecteur Manga, ${version}`);
-      if (url.length > CONTACT_MAX_URL) return toast('Message trop long, raccourcis-le un peu.');
-      MR.native.openExternal(url);
+      const reply = contactDraft.reply.trim();
+      if (!text) return toast("Écris d'abord ton message.");
+      if (reply && !$('#contact-reply').checkValidity()) return toast("L'adresse e-mail n'est pas valide.");
+      btn.disabled = true;
+      try {
+        await MR.contact.send({ topic: contactDraft.topic, text, reply, version: info ? `Android ${info.version} (${info.build})` : 'Site web' });
+        contactDraft.text = '';
+        toast('Message envoyé. Merci !');
+        paintContact(info);
+      } catch (err) { toast(reviewError(err), 4000); btn.disabled = false; }
     };
+    // Sur l'appareil du créateur seulement : accès aux messages reçus.
+    MR.contact.list().then((list) => {
+      const el = $('#contact-inbox');
+      if (el && list) el.innerHTML = `<a class="btn block" href="#/messages">Messages reçus (${list.length})</a>`;
+    }).catch(() => {});
+  }
+
+  // Messages reçus, pour le créateur de l'app.
+  async function viewMessages() {
+    const g = setTop('Messages reçus', '', true);
+    view.innerHTML = '<div class="spinner"></div>';
+    let items;
+    try { items = await MR.contact.list(); } catch (e) {
+      if (g === viewGen) view.innerHTML = `<div class="empty"><p>${esc(reviewError(e))}</p></div>`;
+      return;
+    }
+    if (g !== viewGen) return;
+    if (!items) {
+      view.innerHTML = '<div class="empty"><p>Réservé au créateur de l\'app.</p></div>';
+      return;
+    }
+    view.innerHTML = items.length
+      ? `<div class="list">${items.map((m, i) => `<div class="rv">
+          <div class="rv-head"><b>${esc(MR.contact.TOPICS[m.topic] || m.topic)}</b><span class="muted small">${ago(Date.parse(m.at))}</span></div>
+          <p class="rv-text">${esc(m.text)}</p>
+          ${m.reply ? `<p class="small">Répondre à : <b class="rv-text">${esc(m.reply)}</b></p>` : ''}
+          <span class="muted small">${esc(m.version)}</span>
+          <div class="row-actions"><button class="btn small" data-msg="${i}">Supprimer</button><button class="btn small" data-msg="${i}" data-ban="1">Supprimer et bloquer</button></div></div>`).join('')}</div>`
+      : '<div class="empty"><p>Aucun message.</p></div>';
+    $$('[data-msg]').forEach((b) => (b.onclick = () => {
+      const ban = !!b.dataset.ban;
+      sheet(ban ? 'Supprimer ce message et bloquer son auteur ?' : 'Supprimer ce message ?', [
+        { label: 'Supprimer', onClick: async () => {
+          try {
+            await MR.contact.remove(items[b.dataset.msg], ban);
+            toast(ban ? 'Message supprimé, auteur bloqué.' : 'Message supprimé.');
+            if (g === viewGen) viewMessages();
+          } catch (e) { toast(reviewError(e)); }
+        } },
+        { label: 'Annuler', onClick: () => {} },
+      ]);
+    }));
   }
 
   // ---------- Compte Google et synchronisation ----------
@@ -1125,6 +1169,7 @@
       case 'reglages': return { name: 'settings' };
       case 'manga': return { name: 'manga', src: parts[1], id: parts[2] };
       case 'avis': return { name: MR.reviews.enabled ? 'reviews' : 'library', src: parts[1], id: parts[2] };
+      case 'messages': return { name: MR.contact.enabled ? 'messages' : 'library' };
       case 'moderation': return { name: MR.reviews.enabled ? 'moderation' : 'library' };
       case 'lire': return { name: 'reader', src: parts[1], id: parts[2], chapterId: parts[3], page: params.get('p') };
       default: return { name: 'library' };
@@ -1153,7 +1198,7 @@
     $$('#tabs a').forEach((a) => a.classList.toggle('on', a.dataset.tab === r.name));
     document.body.dataset.view = r.name;
     view.scrollTop = 0;
-    const fn = { library: viewLibrary, updates: viewUpdates, explore: viewExplore, history: viewHistory, settings: viewSettings, moderation: viewModeration }[r.name];
+    const fn = { library: viewLibrary, updates: viewUpdates, explore: viewExplore, history: viewHistory, settings: viewSettings, moderation: viewModeration, messages: viewMessages }[r.name];
     if (fn) await fn();
     else if (r.name === 'manga') await viewManga(r.src, r.id);
     else if (r.name === 'reviews') await viewReviews(r.src, r.id);
