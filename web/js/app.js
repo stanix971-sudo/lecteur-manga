@@ -7,8 +7,8 @@
   const enc = encodeURIComponent;
   const splitKey = (key) => { const i = key.indexOf(':'); return [key.slice(0, i), key.slice(i + 1)]; };
   MR.link = {
-    manga: (srcId, id) => `#/manga/${srcId}/${enc(id)}`,
-    read: (key, chapterId, q = '') => { const [s, id] = splitKey(key); return `#/lire/${s}/${enc(id)}/${enc(chapterId)}${q}`; },
+    manga: (srcId, id) => `#/manga/${enc(srcId)}/${enc(id)}`,
+    read: (key, chapterId, q = '') => { const [s, id] = splitKey(key); return `#/lire/${enc(s)}/${enc(id)}/${enc(chapterId)}${q}`; },
   };
   const $ = (s, el = document) => el.querySelector(s);
   const $$ = (s, el = document) => Array.from(el.querySelectorAll(s));
@@ -41,7 +41,7 @@
   const FLAGS = { fr: '🇫🇷', en: '🇬🇧', es: '🇪🇸', 'es-la': '🇲🇽', 'pt-br': '🇧🇷', it: '🇮🇹', de: '🇩🇪', ja: '🇯🇵', ko: '🇰🇷', zh: '🇨🇳' };
   const LANG_NAMES = { fr: 'Français', en: 'Anglais', es: 'Espagnol', 'es-la': 'Espagnol (Am. latine)', 'pt-br': 'Portugais (Brésil)', it: 'Italien', de: 'Allemand' };
   const STATUS = { ongoing: 'En cours', completed: 'Terminé', hiatus: 'En pause', cancelled: 'Abandonné' };
-  const flag = (l) => FLAGS[l] || l;
+  const flag = (l) => FLAGS[l] || esc(l); // la langue vient du site source
 
   function errorBox(e, retry) {
     let msg = 'Impossible de charger les données.';
@@ -279,7 +279,7 @@
           <div class="card-title">${esc(h.title)}</div><div class="card-sub">${esc(h.label || '')}</div></a>`).join('')}
       </div></section>` : ''}
       <section><h2 class="sec">Mes séries <span class="muted">${items.length}</span></h2>
-      ${items.length ? `<div class="grid">${items.map((m) => card(m, `${m.newCount ? `<b class="badge">${m.newCount}</b>` : ''}${m.lastRead ? `<span class="cover-sub">${esc(m.lastRead)}</span>` : ''}`)).join('')}</div>`
+      ${items.length ? `<div class="grid">${items.map((m) => card(m, `${m.newCount ? `<b class="badge">${esc(m.newCount)}</b>` : ''}${m.lastRead ? `<span class="cover-sub">${esc(m.lastRead)}</span>` : ''}`)).join('')}</div>`
         : `<div class="empty"><p>Ta bibliothèque est vide.</p><p class="muted">Va dans <b>Explorer</b>, ouvre une série et appuie sur <b>Suivre</b> pour être prévenu des nouveaux chapitres.</p><a class="btn primary" href="#/explorer">Explorer</a></div>`}
       </section>`;
     hydrate();
@@ -469,7 +469,7 @@
           <a class="item-link" href="${MR.link.read(h.key, h.chapterId)}">
             <img class="thumb" data-src="${esc(h.cover)}" data-key="${esc(h.key)}" alt="">
             <div class="item-body"><div class="item-title">${esc(h.title)}</div>
-            <div class="item-sub">${esc(h.label || '')}${h.page != null && h.total ? ` · page ${h.page + 1}/${h.total}` : ''}</div>
+            <div class="item-sub">${esc(h.label || '')}${h.page != null && h.total ? ` · page ${esc(h.page + 1)}/${esc(h.total)}` : ''}</div>
             <div class="item-sub muted">${ago(h.at)}</div></div></a>
           <button class="icon-btn" data-del="${esc(h.key)}" aria-label="Supprimer">${ICON.trash}</button></div>`).join('')}</div>`
       : '<div class="empty"><p>Aucune lecture récente.</p></div>';
@@ -815,7 +815,7 @@
         <button class="btn" id="btn-follow" disabled>…</button>
         <button class="btn primary" id="btn-read" disabled>Lire</button>
       </div>
-      ${MR.reviews.enabled ? `<a class="rv-link" href="#/avis/${m.source}/${enc(m.id)}"><span id="rv-sum">Avis</span><span class="muted">Voir les avis</span></a>` : ''}
+      ${MR.reviews.enabled ? `<a class="rv-link" href="#/avis/${enc(m.source)}/${enc(m.id)}"><span id="rv-sum">Avis</span><span class="muted">Voir les avis</span></a>` : ''}
       ${m.tags && m.tags.length ? `<div class="chips wrap tags">${m.tags.slice(0, 12).map((t) => `<span class="chip sm">${esc(t)}</span>`).join('')}</div>` : ''}
       ${m.description ? `<div class="desc clamp" id="desc">${esc(m.description).replace(/\n/g, '<br>')}</div>` : ''}
       <div id="chapters">${full ? '<div class="spinner"></div>' : ''}</div>`;
@@ -910,7 +910,7 @@
         <div class="ch-head"><h2 class="sec">${arr.length} chapitre${arr.length > 1 ? 's' : ''} <span class="muted small">${readCount} lu${readCount > 1 ? 's' : ''}</span></h2>
           <button class="icon-btn" id="ch-sort" aria-label="Inverser l'ordre">${chapterUi.sortAsc ? '↑' : '↓'}</button></div>
         <div class="chips wrap">
-          ${availLangs.length > 1 ? `<button class="chip ${!chapterUi.lang ? 'on' : ''}" data-lang="">Toutes</button>${availLangs.map((l) => `<button class="chip ${chapterUi.lang === l ? 'on' : ''}" data-lang="${l}">${flag(l)}</button>`).join('')}` : ''}
+          ${availLangs.length > 1 ? `<button class="chip ${!chapterUi.lang ? 'on' : ''}" data-lang="">Toutes</button>${availLangs.map((l) => `<button class="chip ${chapterUi.lang === l ? 'on' : ''}" data-lang="${esc(l)}">${flag(l)}</button>`).join('')}` : ''}
           ${!chapterUi.lang ? `<button class="chip ${chapterUi.dedupe ? 'on' : ''}" id="ch-dd">1 version par chapitre</button>` : ''}
         </div>
         ${arr.length ? '' : m.source === 'mangadex' ? `<div class="empty"><p>Aucun chapitre disponible dans tes langues (${langs.map(flag).join(' ')}).</p><p class="muted small">Ajoute d'autres langues dans Réglages.</p></div>` : '<div class="empty"><p>Aucun chapitre trouvé.</p></div>'}
@@ -920,9 +920,9 @@
           return `<div class="ch ${st.read ? 'read' : ''}">
             <a class="ch-link" href="${MR.link.read(m.key, c.id)}" data-fs>
               <div class="ch-title">${isNew ? '<b class="new">NEW</b> ' : ''}${esc(c.label)}</div>
-              <div class="ch-sub">${flag(c.lang)} ${c.group ? esc(c.group) : ''}${c.publishAt ? (c.group ? ' · ' : '') + new Date(c.publishAt).toLocaleDateString('fr-FR') : ''}${!st.read && st.page ? ` · page ${st.page + 1}/${st.total}` : ''}</div>
+              <div class="ch-sub">${flag(c.lang)} ${c.group ? esc(c.group) : ''}${c.publishAt ? (c.group ? ' · ' : '') + new Date(c.publishAt).toLocaleDateString('fr-FR') : ''}${!st.read && st.page ? ` · page ${esc(st.page + 1)}/${esc(st.total)}` : ''}</div>
             </a>
-            <button class="icon-btn ch-mark" data-id="${c.id}" aria-label="Marquer comme lu">${ICON.check}</button></div>`;
+            <button class="icon-btn ch-mark" data-id="${esc(c.id)}" aria-label="Marquer comme lu">${ICON.check}</button></div>`;
         }).join('')}</div>
         ${arr.length > shown ? '<button class="btn block" id="ch-more">Afficher plus</button>' : ''}`;
       $('#ch-sort').onclick = () => { chapterUi.sortAsc = !chapterUi.sortAsc; render(); };
@@ -973,11 +973,12 @@
     let more = list.length === MR.reviews.PAGE;
 
     function paint() {
-      const others = list.filter((r) => !myIds.includes(r.uid) && !reported.includes(r.path) && r.reports < MR.reviews.HIDE_AT);
+      const shown = mine && !mine.withdrawn;
+      const others = list.filter((r) => !r.withdrawn && !myIds.includes(r.uid) && !reported.includes(r.path) && r.reports < MR.reviews.HIDE_AT);
       view.innerHTML = `
         <h2 class="rv-title">${esc(title)}</h2>
         <p class="rv-sum">${sum.count ? rating(sum) : '<span class="muted">Pas encore de note</span>'}</p>
-        ${mine
+        ${shown
           ? `<div class="card-box rv-mine"><div class="rv-head"><b>Mon avis</b>${mine.score ? stars(mine.score) : ''}</div>
               ${mine.text ? `<p class="rv-text">${esc(mine.text)}</p>` : ''}
               ${mine.reports >= MR.reviews.HIDE_AT ? '<p class="muted small">Masqué après plusieurs signalements, en attente de vérification.</p>' : ''}
@@ -988,10 +989,10 @@
               <button class="icon-btn" data-report="${esc(r.uid)}" aria-label="Signaler l'avis de ${esc(r.name)}">${ICON.flag}</button></div>
             ${r.text ? `<p class="rv-text">${esc(r.text)}</p>` : ''}
             <span class="muted small">${ago(Date.parse(r.updatedAt))}</span></div>`).join('')}</div>
-        ${!others.length && !more ? `<div class="empty"><p class="muted">${mine ? "Personne d'autre n'a donné son avis." : 'Sois le premier à donner ton avis.'}</p></div>` : ''}
+        ${!others.length && !more ? `<div class="empty"><p class="muted">${shown ? "Personne d'autre n'a donné son avis." : 'Sois le premier à donner ton avis.'}</p></div>` : ''}
         ${more ? '<button class="btn block" id="rv-more">Afficher plus</button>' : ''}`;
       $('#rv-edit').onclick = () => reviewDialog(key, mine, reload);
-      if (mine) $('#rv-del').onclick = () => sheet('Supprimer mon avis ?', [
+      if (shown) $('#rv-del').onclick = () => sheet('Supprimer mon avis ?', [
         { label: 'Supprimer', onClick: async () => { try { await MR.reviews.remove(mine); toast('Avis supprimé.'); reload(); } catch (e) { toast(reviewError(e)); } } },
         { label: 'Annuler', onClick: () => {} },
       ]);
@@ -1025,7 +1026,7 @@
 
   const reviewDrafts = new Map(); // avis en cours d'écriture, gardé si la fenêtre se ferme par erreur
   async function reviewDialog(key, mine, onDone) {
-    const d = Object.assign({ name: await MR.reviews.name(), score: 0, text: '' }, mine && { name: mine.name, score: mine.score, text: mine.text }, reviewDrafts.get(key));
+    const d = Object.assign({ name: await MR.reviews.name(), score: 0, text: '' }, mine && !mine.withdrawn && { name: mine.name, score: mine.score, text: mine.text }, reviewDrafts.get(key));
     modal(`<h3>Mon avis</h3>
       <div class="stars" role="group" aria-label="Ma note">${[1, 2, 3, 4, 5].map((n) => `<button data-score="${n}" aria-label="${n} sur 5">${ICON.star}</button>`).join('')}</div>
       <label class="rv-field">Pseudo<input type="text" id="rv-name" maxlength="${MR.reviews.LIMITS.name}" autocomplete="off" value="${esc(d.name)}"></label>

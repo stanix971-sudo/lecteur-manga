@@ -8,10 +8,12 @@ service cloud.firestore {
       return request.auth != null && exists(/databases/$(db)/documents/admins/$(me()));
     }
     // Compte anonyme non bloqué, au plus un envoi toutes les 10 secondes (voir users).
-    function canWrite() {
+    // users/{uid} nomme l'élément envoyé : impossible d'en grouper plusieurs dans un même envoi.
+    function canWrite(target) {
+      let user = getAfter(/databases/$(db)/documents/users/$(me())).data;
       return request.auth != null
         && !exists(/databases/$(db)/documents/bans/$(me()))
-        && getAfter(/databases/$(db)/documents/users/$(me())).data.lastAt == request.time;
+        && user.lastAt == request.time && user.target == target;
     }
 
     match /mangas/{manga}/reviews/{uid} {
@@ -26,28 +28,34 @@ service cloud.firestore {
           && !d.name.lower().matches('.*www\\..*')
           && d.updatedAt == request.time;
       }
+      function mine() { return uid == me() && canWrite(manga + '~' + uid); }
+      // Avis signalé que son auteur retire : vidé, mais ses signalements restent.
+      function withdrawn(d) {
+        return resource.data.reports > 0 && d.name == '' && d.score == 0 && d.text == '' && d.updatedAt == request.time;
+      }
       function changed() { return request.resource.data.diff(resource.data).affectedKeys(); }
 
       allow read: if true;
       // Un seul avis par personne et par série : l'identifiant du document est celui de l'auteur.
-      allow create: if canWrite() && uid == me() && valid(request.resource.data)
+      allow create: if mine() && valid(request.resource.data)
         && request.resource.data.reports == 0 && request.resource.data.createdAt == request.time;
-      allow update: if (canWrite() && uid == me() && valid(request.resource.data)
+      allow update: if (mine() && (valid(request.resource.data) || withdrawn(request.resource.data))
             && changed().hasOnly(['name', 'score', 'text', 'updatedAt']))
         // Signalement : +1, accompagné d'un document reports au nom de la personne qui signale.
-        || (canWrite() && uid != me() && changed().hasOnly(['reports'])
+        || (canWrite(reportId()) && uid != me() && changed().hasOnly(['reports'])
             && request.resource.data.reports == resource.data.reports + 1
             && !exists(/databases/$(db)/documents/reports/$(reportId()))
             && existsAfter(/databases/$(db)/documents/reports/$(reportId())))
         // Modération : remet le compteur à zéro.
         || (isAdmin() && changed().hasOnly(['reports']) && request.resource.data.reports == 0);
-      allow delete: if request.auth != null && (uid == me() || isAdmin());
+      // Un avis signalé ne s'efface pas : le republier remettrait ses signalements à zéro.
+      allow delete: if isAdmin() || (request.auth != null && uid == me() && resource.data.reports == 0);
     }
 
     match /reports/{id} {
       function target(d) { return get(/databases/$(db)/documents/mangas/$(id.split('~')[0])/reviews/$(d.author)).data; }
       allow read, delete: if isAdmin();
-      allow create: if canWrite()
+      allow create: if canWrite(id)
         && request.resource.data.keys().hasOnly(['manga', 'title', 'author', 'name', 'score', 'text', 'reason', 'at'])
         && request.resource.data.author is string
         && id.matches('[^~]+~[^~]+~[^~]+')
@@ -69,7 +77,7 @@ service cloud.firestore {
       function d() { return request.resource.data; }
       allow read, delete: if isAdmin();
       // Un message par envoi et un envoi toutes les 5 minutes : contacts/{uid} désigne ce message-ci.
-      allow create: if canWrite()
+      allow create: if canWrite(id)
         && contact().lastAt == request.time && contact().message == id
         && d().keys().hasOnly(['author', 'topic', 'text', 'reply', 'version', 'at'])
         && d().author == me()
@@ -91,11 +99,14 @@ service cloud.firestore {
     }
 
     match /users/{uid} {
-      allow create: if request.auth != null && uid == me()
-        && request.resource.data.keys().hasOnly(['lastAt']) && request.resource.data.lastAt == request.time;
-      allow update: if request.auth != null && uid == me()
-        && request.resource.data.keys().hasOnly(['lastAt']) && request.resource.data.lastAt == request.time
-        && request.time > resource.data.lastAt + duration.value(10, 's');
+      function valid() {
+        return request.auth != null && uid == me()
+          && request.resource.data.keys().hasOnly(['lastAt', 'target'])
+          && request.resource.data.target is string && request.resource.data.target.size() <= 1500
+          && request.resource.data.lastAt == request.time;
+      }
+      allow create: if valid();
+      allow update: if valid() && request.time > resource.data.lastAt + duration.value(10, 's');
     }
 
     // Le créateur s'ajoute lui-même dans la console : personne ne peut le faire depuis l'app.

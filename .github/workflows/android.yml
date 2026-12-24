@@ -10,7 +10,6 @@ on:
     paths:
       - 'android-overrides/**'
       - 'www/**'
-      - 'assets/**'
       - 'scripts/**'
       - 'capacitor.config.json'
       - 'package.json'
@@ -19,7 +18,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: android
@@ -29,14 +28,16 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: 24
           cache: npm
 
-      - uses: actions/setup-java@v5
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
         with:
           distribution: temurin
           java-version: 21
@@ -47,7 +48,6 @@ jobs:
       - name: Projet Android
         run: |
           npx cap add android
-          npx capacitor-assets generate --android --iconBackgroundColor '#e2412b' --splashBackgroundColor '#111214'
           npx cap sync android
           node scripts/patch-android.mjs
         env:
@@ -56,6 +56,30 @@ jobs:
       - name: Compilation
         working-directory: android
         run: ./gradlew :app:assembleRelease --no-daemon --stacktrace
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: apk-non-signe
+          path: android/app/build/outputs/apk/release/app-release-unsigned.apk
+          retention-days: 1
+
+  # La clé de signature et le droit de publier ne sont donnés qu'ici, sur une machine neuve
+  # où aucune dépendance (npm, Gradle) n'a été exécutée.
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: APK compilé
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run download "$GITHUB_RUN_ID" -n apk-non-signe
 
       - name: Signature
         # La clé (android-overrides/signing.jks) est chiffrée : son mot de passe est
@@ -72,7 +96,7 @@ jobs:
           KEYSTORE_PASSWORD="$(printf '%s' "$KEYSTORE_PASSWORD" | tr -d '[:space:]`"'"'"'')"
           export KEYSTORE_PASSWORD
           BT="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)"
-          "$BT/zipalign" -p -f 4 android/app/build/outputs/apk/release/app-release-unsigned.apk aligned.apk
+          "$BT/zipalign" -p -f 4 app-release-unsigned.apk aligned.apk
           "$BT/apksigner" sign --ks android-overrides/signing.jks --ks-pass env:KEYSTORE_PASSWORD --ks-key-alias lecteur --out lecteur-manga.apk aligned.apk
           "$BT/apksigner" verify lecteur-manga.apk
 
@@ -87,7 +111,7 @@ jobs:
             --notes "Télécharge **lecteur-manga.apk** sur ton téléphone Android puis ouvre-le pour l'installer (ou le mettre à jour). Modifications : $COMMIT_MSG" \
             --latest
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: lecteur-manga-apk
           path: lecteur-manga.apk

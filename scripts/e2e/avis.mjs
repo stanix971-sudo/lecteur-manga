@@ -81,8 +81,8 @@ const M = 'mangadex%3Aa%2Fb'; // la série « a/b » : son identifiant contient 
 const review = (uid) => `mangas/${encodeURIComponent(M)}/reviews/${uid}`;
 const name = (uid) => `projects/essai/databases/(default)/documents/mangas/${M}/reviews/${uid}`;
 const time = (fieldPath) => ({ fieldPath, setToServerValue: 'REQUEST_TIME' });
-const stamp = (uid) => ({ update: { name: `projects/essai/databases/(default)/documents/users/${uid}`, fields: {} }, updateTransforms: [time('lastAt')] });
-const raw = (uid, f, target = uid) => [{ update: { name: name(target), fields: { name: { stringValue: f.name ?? 'Test' }, score: { integerValue: String(f.score ?? 3) }, text: { stringValue: f.text ?? '' }, reports: { integerValue: String(f.reports ?? 0) }, ...f.extra } }, updateTransforms: [time('createdAt'), time('updatedAt')] }, stamp(uid)];
+const stamp = (uid, target) => ({ update: { name: `projects/essai/databases/(default)/documents/users/${uid}`, fields: { target: { stringValue: target } } }, updateTransforms: [time('lastAt')] });
+const raw = (uid, f, target = uid) => [{ update: { name: name(target), fields: { name: { stringValue: f.name ?? 'Test' }, score: { integerValue: String(f.score ?? 3) }, text: { stringValue: f.text ?? '' }, reports: { integerValue: String(f.reports ?? 0) }, ...f.extra } }, updateTransforms: [time('createdAt'), time('updatedAt')] }, stamp(uid, `${M}~${target}`)];
 
 try {
   for (let i = 0; ; i++) {
@@ -142,7 +142,10 @@ try {
       ['compteur truqué', 'x', raw('x', { reports: -5 })],
       ['sans délai', 'x', raw('x', {}).slice(0, 1)],
       ['effacer l’avis d’un autre', 'x', [{ delete: name(A.uid) }]],
-      ['signaler sans motif', 'x', [{ transform: { document: name(A.uid), fieldTransforms: [{ fieldPath: 'reports', increment: { integerValue: '1' } }] } }, stamp('x')]],
+      ['signaler sans motif', 'x', [{ transform: { document: name(A.uid), fieldTransforms: [{ fieldPath: 'reports', increment: { integerValue: '1' } }] } }, stamp('x', `${M}~${A.uid}~x`)]],
+      ['plusieurs avis en un envoi', 'x', [...raw('x', {}), { ...raw('x', {})[0], update: { ...raw('x', {})[0].update, name: name('x').replace(M, 'autre') } }]],
+      ['avis sans dire lequel', 'x', [raw('x', {})[0], stamp('x', 'autre')]],
+      ['avis vidé sans signalement', 'x', raw('x', { name: '', score: 0 })],
       ['devenir modérateur', 'x', [{ update: { name: 'projects/essai/databases/(default)/documents/admins/x', fields: {} } }]],
     ]) assert.equal(await as(uid, writes), 403, label);
     assert.equal(await as('x', raw('x', {})), 200, 'avis normal');
@@ -196,20 +199,51 @@ try {
     await A.publish('Léa', 5, 'de retour');
     await A.toast(/refusé/);
   });
-  await test('avis déjà supprimé par son auteur : « Garder » efface quand même le signalement', async () => {
+  await test('avis signalé puis supprimé par son auteur : vidé, sans perdre ses signalements', async () => {
     const G = await person();
     await G.reviews();
     await G.page.click(`[data-report="${B.uid}"]`);
     await G.page.click('.sheet-opt >> nth=0');
     await G.toast(/signalé/);
+    await calm(B.uid);
     await B.reviews();
     await B.page.click('#rv-del');
     await B.page.click('.sheet-opt >> nth=0');
     await B.page.waitForSelector('.rv-mine', { state: 'detached' });
-    assert.equal((await owner(review(B.uid))).status, 404);
+    const left = async () => (await (await owner(review(B.uid))).json()).fields;
+    assert.deepEqual([(await left()).name.stringValue, (await left()).text.stringValue, (await left()).reports.integerValue], ['', '', '1']);
+    assert.equal(await as(B.uid, [{ delete: name(B.uid) }]), 403, 'effacer un avis signalé');
+    await G.reviews();
+    assert.equal(await G.page.locator('.rv').count(), 0);
+    await calm(B.uid);
+    await B.publish('Max', 2, 'revenu');
+    await B.page.waitForSelector('.rv-mine:has-text("revenu")');
+    assert.equal((await left()).reports.integerValue, '1');
+    await calm(B.uid);
+    await B.page.click('#rv-del');
+    await B.page.click('.sheet-opt >> nth=0');
+    await B.page.waitForSelector('.rv-mine', { state: 'detached' });
     await mod.go('#/moderation');
     await mod.page.click('[data-mod=keep]');
     await mod.page.waitForSelector('text=Aucun avis signalé');
+    assert.equal((await owner(review(B.uid))).status, 404);
+  });
+  await test('modération : un signalement truqué ne fait pas supprimer un autre avis', async () => {
+    assert.equal(await as('v', raw('v', { text: 'visé' })), 200);
+    const other = { ...raw('v', { text: 'innocent' })[0] };
+    other.update = { ...other.update, name: name('v').replace(M, 'mangadex%3Aautre') };
+    await calm('v');
+    assert.equal(await as('v', [other, stamp('v', 'mangadex%3Aautre~v')]), 200);
+    const s = (v) => ({ stringValue: v });
+    assert.equal(await as('w', [
+      { update: { name: `projects/essai/databases/(default)/documents/reports/${M}~v~w`, fields: { manga: s('mangadex:autre'), title: s('x'), author: s('v'), name: s('Test'), score: { integerValue: '3' }, text: s('visé'), reason: s('spam') } }, updateTransforms: [time('at')] },
+      stamp('w', `${M}~v~w`),
+    ]), 200);
+    await mod.go('#/moderation');
+    await mod.page.click('[data-mod=delete]');
+    await mod.page.waitForSelector('text=Aucun avis signalé');
+    assert.equal((await owner(review('v'))).status, 404);
+    assert.equal((await owner('mangas/mangadex%253Aautre/reviews/v')).status, 200);
   });
   await test('plus de 30 avis : « Afficher plus »', async () => {
     for (let i = 0; i < 35; i++) assert.equal(await as('n' + i, raw('n' + i, { name: 'Lecteur ' + i, text: 'Avis ' + i })), 200);
@@ -223,7 +257,7 @@ try {
   const letter = (uid, f = {}, id = 'm-' + uid, pointer = id) => [
     { update: { name: `${mail}messages/${id}`, fields: { author: { stringValue: uid }, topic: { stringValue: 'idee' }, text: { stringValue: 'Bonjour' }, reply: { stringValue: '' }, version: { stringValue: 'Site web' }, ...f } }, updateTransforms: [time('at')] },
     { update: { name: `${mail}contacts/${uid}`, fields: { message: { stringValue: pointer } } }, updateTransforms: [time('lastAt')] },
-    stamp(uid),
+    stamp(uid, pointer),
   ];
   const H = await person();
   await test('contact : message envoyé depuis les Réglages, brouillon gardé en cas de refus', async () => {
@@ -257,7 +291,7 @@ try {
       ['sujet inconnu', letter('y', { topic: { stringValue: 'pub' } })],
       ['adresse trop longue', letter('y', { reply: { stringValue: 'a'.repeat(101) } })],
       ['champ en plus', letter('y', { lu: { stringValue: 'oui' } })],
-      ['sans délai', [letter('y')[0], stamp('y')]],
+      ['sans délai', [letter('y')[0], stamp('y', 'm-y')]],
       ['deux messages en un envoi', [letter('y')[0], ...letter('y', {}, 'm2')]],
     ]) assert.equal(await as('y', writes), 403, label);
     assert.equal(await as('y', letter('y')), 200, 'message normal');
@@ -283,6 +317,30 @@ try {
     await mod.page.click('[data-msg]:not([data-ban])');
     await mod.page.click('.sheet-opt >> nth=0');
     await mod.page.waitForSelector('text=Aucun message');
+  });
+  await test('données piégées d’un site source : affichées comme du texte, aucun script exécuté', async () => {
+    const page = await browser.newPage();
+    const refused = [];
+    page.on('console', (m) => { if (/Content Security Policy/.test(m.text())) refused.push(m.text()); });
+    await page.goto(base + '#/historique');
+    await page.waitForFunction(() => window.MR && MR.sync);
+    await page.evaluate(() => {
+      const bad = '"><img src=x onerror="window.__pwned=1">';
+      Object.assign(MR.sources.mangadex, {
+        manga: async (id) => ({ key: 'mangadex:' + id, source: 'mangadex', id, title: bad, cover: bad, description: bad, origLang: 'ja', tags: [bad], authors: [bad], status: bad, year: bad }),
+        chapters: async () => [1, 2].map((n) => ({ id: 'c' + n + bad, n, num: String(n), label: bad, shortLabel: bad, lang: n + bad, group: bad })),
+      });
+      location.hash = '#/manga/mangadex/piege';
+    });
+    await page.waitForSelector('.ch-mark');
+    assert.equal(await page.locator('#view img[src="x"]').count(), 0, 'balise injectée');
+    await page.click('.ch-mark >> nth=0');
+    await page.waitForSelector('.sheet-opt');
+    // Même si un oubli laissait passer une balise, le navigateur refuse d'exécuter son script.
+    await page.evaluate(() => { document.querySelector('#view').innerHTML = '<img src=x onerror="window.__pwned=1">'; });
+    await page.waitForTimeout(300);
+    assert.equal(await page.evaluate(() => window.__pwned), undefined);
+    assert.equal(refused.length, 1, refused.join('\n'));
   });
   await test('sans configuration : aucune trace des avis', async () => {
     const page = await browser.newPage();

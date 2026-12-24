@@ -79,11 +79,13 @@
   function fromDoc(d) {
     const o = { path: d.name, uid: d.name.split('/').pop() };
     for (const [k, v] of Object.entries(d.fields || {})) o[k] = 'integerValue' in v ? +v.integerValue : 'timestampValue' in v ? v.timestampValue : v.stringValue;
+    if (o.score === 0 && !o.text) o.withdrawn = true; // avis retiré par son auteur, voir remove()
     return o;
   }
   const now = (fieldPath) => ({ fieldPath, setToServerValue: 'REQUEST_TIME' });
-  // Chaque écriture date aussi users/{uid} : les règles s'en servent pour imposer un délai entre deux envois.
-  const throttle = (uid) => ({ update: { name: `${DOCS}/users/${uid}`, fields: {} }, updateTransforms: [now('lastAt')] });
+  // Chaque écriture date aussi users/{uid} et y nomme ce qu'elle envoie : les règles s'en servent pour imposer
+  // un seul envoi à la fois, et un délai entre deux.
+  const throttle = (uid, target) => ({ update: { name: `${DOCS}/users/${uid}`, fields: toFields({ target }) }, updateTransforms: [now('lastAt')] });
   async function commit(uid, writes, refusal = 'Envoi refusé. Attends quelques secondes, puis réessaie.') {
     try {
       return await post(`${API}${DOCS}:commit`, { writes }, await tokenOf(uid));
@@ -157,11 +159,21 @@
         mine
           ? { update: { name: mine.path, fields: toFields(fields) }, updateMask: { fieldPaths: Object.keys(fields) }, updateTransforms: [now('updatedAt')], currentDocument: { exists: true } }
           : { update: { name: reviewPath(key, uid), fields: toFields(Object.assign({ reports: 0 }, fields)) }, updateTransforms: [now('createdAt'), now('updatedAt')], currentDocument: { exists: false } },
-        throttle(uid),
+        throttle(uid, `${mangaId(key)}~${uid}`),
       ]);
       await saveWho((w) => { if (w.name !== name) Object.assign(w, { name, nameAt: Date.now() }); });
     },
-    remove: (mine) => commit(mine.uid, [{ delete: mine.path }]),
+    // Un avis signalé est vidé au lieu d'être effacé : sinon, le republier remettrait ses signalements à zéro.
+    async remove(mine) {
+      const [r] = await post(`${API}${DOCS}:batchGet`, { documents: [mine.path] });
+      if (!r.found) return;
+      if (!fromDoc(r.found).reports) return void await commit(mine.uid, [{ delete: mine.path }]);
+      const fields = { name: '', score: 0, text: '' };
+      await commit(mine.uid, [
+        { update: { name: mine.path, fields: toFields(fields) }, updateMask: { fieldPaths: Object.keys(fields) }, updateTransforms: [now('updatedAt')], currentDocument: { exists: true } },
+        throttle(mine.uid, mine.path.split('/').slice(-3).filter((x) => x !== 'reviews').join('~')),
+      ]);
+    },
 
     // Avis que j'ai signalés : ils ne s'affichent plus chez moi.
     reported: async () => (await MR.kv.get('reported')) || [],
@@ -170,7 +182,7 @@
       await commit(uid, [
         { update: { name: reportPath(key, r.uid, uid), fields: toFields({ manga: key, title: title.slice(0, 200), author: r.uid, name: r.name, score: r.score, text: r.text, reason }) }, updateTransforms: [now('at')], currentDocument: { exists: false } },
         { transform: { document: r.path, fieldTransforms: [{ fieldPath: 'reports', increment: { integerValue: '1' } }] }, currentDocument: { exists: true } },
-        throttle(uid),
+        throttle(uid, reportPath(key, r.uid, uid).split('/').pop()),
       ]);
       await MR.kv.set('reported', [...(await this.reported()), r.path].slice(-500));
     },
@@ -183,7 +195,9 @@
       const list = await query(DOCS, newest('reports', 'at', 200), await tokenOf(await adminId()));
       const byReview = new Map();
       for (const r of list) {
-        const k = reviewPath(r.manga, r.author);
+        // L'avis visé est celui de l'identifiant, vérifié par les règles ; le champ « manga » est libre.
+        const [manga, author] = r.uid.split('~');
+        const k = `${DOCS}/mangas/${manga}/reviews/${author}`;
         if (!byReview.has(k)) byReview.set(k, Object.assign({}, r, { review: k, reasons: [], paths: [] }));
         byReview.get(k).reasons.push(r.reason);
         byReview.get(k).paths.push(r.path);
@@ -195,7 +209,8 @@
       if (action === 'keep') {
         // Si l'auteur a supprimé son avis entre-temps, il ne reste que les signalements à effacer.
         const [r] = await post(`${API}${DOCS}:batchGet`, { documents: [item.review] });
-        if (r.found) writes.push({ update: { name: item.review, fields: toFields({ reports: 0 }) }, updateMask: { fieldPaths: ['reports'] }, currentDocument: { exists: true } });
+        if (r.found && fromDoc(r.found).withdrawn) writes.push({ delete: item.review }); // retiré par son auteur
+        else if (r.found) writes.push({ update: { name: item.review, fields: toFields({ reports: 0 }) }, updateMask: { fieldPaths: ['reports'] }, currentDocument: { exists: true } });
       } else writes.push({ delete: item.review });
       if (action === 'ban') writes.push({ update: { name: `${DOCS}/bans/${item.author}`, fields: {} }, updateTransforms: [now('at')] });
       return adminCommit(writes);
@@ -215,7 +230,7 @@
       await commit(uid, [
         { update: { name: messagePath(id), fields: toFields({ author: uid, topic, text, reply, version }) }, updateTransforms: [now('at')], currentDocument: { exists: false } },
         { update: { name: `${DOCS}/contacts/${uid}`, fields: toFields({ message: id }) }, updateTransforms: [now('lastAt')] },
-        throttle(uid),
+        throttle(uid, id),
       ], 'Envoi refusé. Tu peux envoyer un message toutes les 5 minutes.');
     },
 
