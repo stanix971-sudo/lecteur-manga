@@ -30,6 +30,7 @@ Application perso pour lire des mangas, manhwas et manhuas, suivre ses séries e
   - modes **Webtoon** (défilement continu), **Manga ←** (droite → gauche), **BD →** (gauche → droite), **Vertical ↓** (page par page) ; mode mémorisé par série, choix automatique (webtoon pour les manhwas) ;
   - zoom par pincement et double-tap, ajustement écran / largeur / hauteur ;
   - zones de tapotement, balayage, curseur de pages, chapitre précédent / suivant, enchaînement automatique ;
+  - accès direct à la fiche du manga (bouton ⓘ ou titre), « Retour » ramène à la page en cours ;
   - luminosité, fond noir / gris / blanc, espacement des pages, écran toujours allumé, économie de données ;
   - progression enregistrée à la page près.
 - Notifications de nouveaux chapitres en arrière-plan (environ toutes les 30 min, selon Android) pour MangaDex, Anime-Sama et FMTeam ; Asura est vérifié à l'ouverture de l'app.

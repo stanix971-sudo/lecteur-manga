@@ -290,6 +290,17 @@ await step('Panneau des chapitres (depuis la droite)', async () => {
   }
   return r + ', 8 retours';
 });
+await step('Fiche du manga depuis le lecteur, puis retour', async () => {
+  const before = await page.evaluate(() => MR.reader.current());
+  await page.evaluate(() => document.querySelector('#rd-info').click());
+  await page.waitForFunction(() => !document.body.classList.contains('reading') && document.querySelector('.hero-meta h2'), null, { timeout: 60000 });
+  await device.shell('input keyevent 4'); // le retour Android revient au chapitre, à la même page
+  await page.waitForFunction(() => document.body.classList.contains('reading') && MR.reader.current(), null, { timeout: 60000 });
+  const after = await page.evaluate(() => MR.reader.current());
+  if (after.chapterId !== before.chapterId || after.page !== before.page) throw new Error(`reprise au mauvais endroit : ${JSON.stringify(before)} → ${JSON.stringify(after)}`);
+  await page.waitForFunction(() => document.querySelector('.wt-page.ok, .pg-img[src]'), null, { timeout: 60000 });
+  return 'page ' + (after.page + 1);
+});
 await step('Chapitre suivant', async () => {
   const before = await page.evaluate(() => location.hash);
   const has = await page.$eval('#rd-next', (b) => !b.disabled);

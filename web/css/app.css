@@ -239,7 +239,7 @@ body.reading #app { display: none; }
 .rd-top { top: 0; display: flex; align-items: center; gap: 4px; padding: calc(var(--st) + 4px) calc(var(--sr) + 4px) 4px calc(var(--sl) + 4px); transform: translateY(-100%); opacity: 0; }
 .rd-bottom { bottom: 0; padding: 8px calc(var(--sr) + 8px) calc(var(--sb) + 10px) calc(var(--sl) + 8px); transform: translateY(100%); opacity: 0; }
 .rd.ui-on .rd-top, .rd.ui-on .rd-bottom { transform: none; opacity: 1; }
-.rd-titles { flex: 1; min-width: 0; }
+.rd-titles { flex: 1; min-width: 0; cursor: pointer; }
 .rd-t1 { font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .rd-t2 { font-size: 13px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .rd-slider-row { display: flex; align-items: center; gap: 6px; }
