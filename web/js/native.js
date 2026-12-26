@@ -42,6 +42,18 @@
       } catch (e) { /* non supporté */ }
     },
 
+    // Boutons de volume pour tourner les pages (APK avec cette fonction seulement).
+    hasVolumeKeys() {
+      const h = native && (Cap.PluginHeaders || []).find((x) => x.name === 'Immersive');
+      return !!(h && h.methods.some((m) => m.name === 'volumeKeys'));
+    },
+    volumeKeys(on) {
+      if (this.hasVolumeKeys()) P('Immersive').volumeKeys({ on: !!on }).catch(() => {});
+    },
+    onVolume(handler) {
+      if (this.hasVolumeKeys()) P('Immersive').addListener('volume', (e) => handler(e.dir));
+    },
+
     openExternal(url) {
       if (!/^https?:\/\//i.test(url)) return; // l'adresse vient du site source
       const b = P('Browser');

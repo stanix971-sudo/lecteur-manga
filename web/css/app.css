@@ -45,7 +45,7 @@ svg { width: 24px; height: 24px; fill: currentColor; flex: none; }
 #tabs a.on { color: var(--accent); }
 #tabs a svg { width: 22px; height: 22px; }
 .dot { position: absolute; top: 3px; left: calc(50% + 6px); min-width: 17px; height: 17px; padding: 0 4px; border-radius: 9px; background: var(--accent); color: #fff; font-size: 10px; line-height: 17px; text-align: center; font-weight: 700; }
-body:is([data-view="manga"], [data-view="reviews"], [data-view="moderation"], [data-view="messages"]) #tabs { display: none; }
+body:is([data-view="manga"], [data-view="reviews"], [data-view="moderation"], [data-view="messages"], [data-view="downloads"]) #tabs { display: none; }
 
 .icon-btn { width: 44px; height: 44px; display: inline-grid; place-items: center; border: 0; background: none; border-radius: 50%; cursor: pointer; }
 .icon-btn:active { background: rgba(255,255,255,.08); }
@@ -103,6 +103,14 @@ textarea { height: auto; padding: 10px; font-size: 12px; font-family: ui-monospa
 .chip.on { background: var(--accent); border-color: var(--accent); color: #fff; }
 .chip.sm { min-height: 26px; padding: 0 10px; font-size: 12px; font-weight: 500; }
 .chip b { font-size: 11px; background: rgba(0,0,0,.25); border-radius: 8px; padding: 0 5px; }
+
+/* Rangement et téléchargements */
+.lib-tools { position: static; padding: 0; }
+.shelf { padding: 4px 0; }
+.ch-dl { color: #7b818c; font-size: 11px; font-weight: 700; }
+.ch-dl.done { color: var(--ok); }
+.ch-dl.error { color: #ff8a7a; }
+.ch-dl svg { width: 20px; height: 20px; }
 
 /* Listes */
 .list { display: flex; flex-direction: column; }
@@ -220,9 +228,9 @@ body.reading #app { display: none; }
 .pg-stage { overflow: hidden; }
 .pg-view { position: absolute; inset: 0; overflow: auto; display: flex; scrollbar-width: none; overscroll-behavior: contain; }
 .pg-view::-webkit-scrollbar { display: none; }
-.pg-wrap { margin: auto; position: relative; flex: none; }
+.pg-wrap { margin: auto; position: relative; flex: none; overflow: hidden; }
+.pg-in { position: absolute; }
 .pg-img { display: block; width: 100%; height: 100%; max-width: none; user-select: none; -webkit-user-drag: none; }
-.pg-wrap:not([style*="width"]) .pg-img { width: auto; height: auto; }
 .pg-img:not([src]) { visibility: hidden; }
 .pg-spin { position: absolute; top: 50%; left: 50%; margin: -17px 0 0 -17px; }
 .pg-err { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; color: #bbb; }

@@ -84,6 +84,9 @@
     sourceUrls: {},
     translate: false,
     autoUpdate: true,
+    trim: true, // coupe les marges blanches (page par page)
+    splitWide: true, // double page en deux moitiés sur un écran vertical
+    volumeKeys: true,
   };
   let settingsCache = null;
   MR.settings = {
@@ -130,7 +133,7 @@
       Object.assign(lib[key], patch);
       await kv.set('library', lib);
       if (MR.onLibraryChange) MR.onLibraryChange(lib);
-      if (patch.lastReadAt || patch.seenAt) changed();
+      if (patch.lastReadAt || patch.seenAt || patch.shelfAt) changed();
       return lib[key];
     },
     async remove(key) {
@@ -141,6 +144,13 @@
       if (MR.onLibraryChange) MR.onLibraryChange(lib);
       changed();
     },
+  };
+
+  // Rangement : le choix fait sur la fiche, sinon déduit de la lecture. Lire une série « À lire » la passe « En cours ».
+  MR.SHELVES = [['reading', 'En cours'], ['todo', 'À lire'], ['done', 'Terminé']];
+  MR.shelfOf = (e) => {
+    if (e.shelf && !(e.shelf === 'todo' && (e.lastReadAt || 0) > (e.shelfAt || 0))) return e.shelf;
+    return e.lastReadAt ? 'reading' : 'todo';
   };
 
   // ---------- Progression ----------
