@@ -106,6 +106,7 @@
     check: '<svg viewBox="0 0 24 24"><path d="M9 16.2 4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4z"/></svg>',
     star: '<svg viewBox="0 0 24 24"><path d="M12 17.3 18.2 21l-1.6-7L22 9.2l-7.2-.6L12 2 9.2 8.6 2 9.2 7.4 14l-1.6 7z"/></svg>',
     flag: '<svg viewBox="0 0 24 24"><path d="M14.4 6 14 4H5v17h2v-7h5.6l.4 2h7V6z"/></svg>',
+    download: '<svg viewBox="0 0 24 24"><path d="M19 9h-4V3H9v6H5l7 7zM5 18v2h14v-2z"/></svg>',
     trash: '<svg viewBox="0 0 24 24"><path d="M6 19c0 1.1.9 2 2 2h8a2 2 0 0 0 2-2V7H6zM19 4h-3.5l-1-1h-5l-1 1H5v2h14z"/></svg>',
   };
 
@@ -123,16 +124,30 @@
   async function getManga(srcId, id) {
     const key = MR.key(srcId, id);
     if (mangaCache.has(key) && mangaCache.get(key).description !== undefined) return mangaCache.get(key);
-    const m = await getSrc(srcId).manga(id);
-    mangaCache.set(key, m);
-    return m;
+    try {
+      const m = await getSrc(srcId).manga(id);
+      mangaCache.set(key, m);
+      return m;
+    } catch (e) {
+      const s = await MR.offline.series(key); // sans connexion : fiche enregistrée avec les chapitres téléchargés
+      if (s) return s.manga;
+      throw e;
+    }
   }
   async function getChapters(srcId, id, force) {
     const key = MR.key(srcId, id);
     const c = chapterCache.get(key);
     if (c && !force && Date.now() - c.at < 10 * 60 * 1000) return c.list;
-    const list = await getSrc(srcId).chapters(id);
+    let list;
+    try {
+      list = await getSrc(srcId).chapters(id);
+    } catch (e) {
+      const s = !force && (await MR.offline.series(key));
+      if (s) return s.chapters;
+      throw e;
+    }
     chapterCache.set(key, { list, at: Date.now() });
+    if (mangaCache.has(key)) MR.offline.refresh(mangaCache.get(key), list).catch(() => {});
     return list;
   }
   MR.getManga = getManga;
@@ -257,8 +272,12 @@
   }
 
   let libSort = localStorage.getItem('libSort') || 'recent';
+  let libFilter = localStorage.getItem('libFilter') || '';
+  let libQuery = '';
+  const LIB_FILTERS = [['', 'Toutes'], ['new', 'Du nouveau'], ...MR.SHELVES];
+  const plain = (s) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
   async function viewLibrary() {
-    const g = setTop('Bibliothèque', `<button class="icon-btn" id="btn-sort" aria-label="Trier">${ICON.sort}</button><button class="icon-btn" id="btn-check" aria-label="Vérifier">${ICON.refresh}</button>`);
+    const g = setTop('Bibliothèque', `${MR.offline.supports('mangadex') ? `<a class="icon-btn" href="#/telechargements" aria-label="Téléchargements">${ICON.download}</a>` : ''}<button class="icon-btn" id="btn-sort" aria-label="Trier">${ICON.sort}</button><button class="icon-btn" id="btn-check" aria-label="Vérifier">${ICON.refresh}</button>`);
     const [lib, hist] = await Promise.all([MR.library.all(), MR.history.all()]);
     if (g !== viewGen) return;
     let items = Object.values(lib);
@@ -279,9 +298,27 @@
           <div class="card-title">${esc(h.title)}</div><div class="card-sub">${esc(h.label || '')}</div></a>`).join('')}
       </div></section>` : ''}
       <section><h2 class="sec">Mes séries <span class="muted">${items.length}</span></h2>
-      ${items.length ? `<div class="grid">${items.map((m) => card(m, `${m.newCount ? `<b class="badge">${esc(m.newCount)}</b>` : ''}${m.lastRead ? `<span class="cover-sub">${esc(m.lastRead)}</span>` : ''}`)).join('')}</div>`
+      ${items.length ? `<div class="search lib-tools"><input id="lib-q" type="search" placeholder="Chercher dans mes séries…" value="${esc(libQuery)}" enterkeyhint="search" autocomplete="off"></div>
+        <div class="chips" id="lib-filters"></div><div id="lib-grid"></div>`
         : `<div class="empty"><p>Ta bibliothèque est vide.</p><p class="muted">Va dans <b>Explorer</b>, ouvre une série et appuie sur <b>Suivre</b> pour être prévenu des nouveaux chapitres.</p><a class="btn primary" href="#/explorer">Explorer</a></div>`}
       </section>`;
+    const inFilter = (m, k) => (k === 'new' ? m.newCount > 0 : !k || MR.shelfOf(m) === k);
+    const paintGrid = () => {
+      const q = plain(libQuery.trim());
+      const found = items.filter((m) => plain(m.title).includes(q));
+      const shown = found.filter((m) => inFilter(m, libFilter));
+      $('#lib-filters').innerHTML = LIB_FILTERS.map(([k, l]) => `<button class="chip ${libFilter === k ? 'on' : ''}" data-f="${k}">${l} <b>${found.filter((m) => inFilter(m, k)).length}</b></button>`).join('');
+      $('#lib-grid').innerHTML = shown.length
+        ? `<div class="grid">${shown.map((m) => card(m, `${m.newCount ? `<b class="badge">${esc(m.newCount)}</b>` : ''}${m.lastRead ? `<span class="cover-sub">${esc(m.lastRead)}</span>` : ''}`)).join('')}</div>`
+        : '<div class="empty"><p>Aucune série ici.</p></div>';
+      $$('#lib-filters .chip').forEach((b) => (b.onclick = () => { libFilter = b.dataset.f; localStorage.setItem('libFilter', libFilter); paintGrid(); }));
+      hydrate($('#lib-grid'));
+    };
+    if (items.length) {
+      paintGrid();
+      $('#lib-q').oninput = (e) => { libQuery = e.target.value; paintGrid(); };
+      $('#lib-q').onkeydown = (e) => { if (e.key === 'Enter') e.target.blur(); };
+    }
     hydrate();
     const relogin = $('#btn-relogin');
     if (relogin) relogin.onclick = () => MR.sync.signIn();
@@ -506,6 +543,9 @@
         <div class="set-row"><span>Mode de lecture<small>« Auto » : webtoon pour les manhwa/manhua, droite→gauche pour les mangas</small></span>${sel('defaultMode', [['auto', 'Auto'], ['webtoon', 'Webtoon (défilement)'], ['rtl', 'Page par page ←'], ['ltr', 'Page par page →'], ['vertical', 'Page par page ↓']], s.defaultMode)}</div>
         <div class="set-row"><span>Ajustement des pages</span>${sel('fit', [['screen', "Tenir dans l'écran"], ['width', 'Largeur'], ['height', 'Hauteur']], s.fit)}</div>
         <div class="set-row"><span>Fond</span>${sel('bg', [['black', 'Noir'], ['gray', 'Gris'], ['white', 'Blanc']], s.bg)}</div>
+        ${tog('trim', 'Couper les marges blanches', 'En mode page par page')}
+        ${tog('splitWide', 'Couper les doubles pages en deux', "En mode page par page, téléphone à la verticale")}
+        ${MR.native.hasVolumeKeys() ? tog('volumeKeys', 'Tourner les pages avec le volume', 'Bas : avancer, haut : reculer') : ''}
         ${tog('tapZones', 'Zones de tapotement', 'Taper à gauche/droite pour changer de page')}
         ${tog('autoNext', 'Chapitre suivant automatique', 'Enchaîne à la fin du chapitre')}
         ${tog('keepAwake', "Garder l'écran allumé")}
@@ -543,7 +583,9 @@
           : `<a class="btn block primary" href="${MR.native.apkUrl}">Télécharger l'application Android (APK)</a>
           <label class="set-col"><span>Proxy (navigateur uniquement, avancé)<small>Ex. https://mon-proxy.exemple/?url={url}</small></span><input type="url" data-set="proxy" value="${esc(s.proxy)}" placeholder="Aucun"></label>`}
         <button class="btn block" id="btn-backup">Sauvegarder / restaurer mes données</button>
+        ${MR.offline.supports('mangadex') ? '<a class="btn block" href="#/telechargements">Chapitres téléchargés</a>' : ''}
         <button class="btn block" id="btn-cache">Vider le cache des images</button>
+        <button class="btn block" id="btn-old">Revenir à la version précédente</button>
         ${MR.reviews.enabled ? '<a class="btn block" href="#/moderation">Modération des avis</a>' : ''}
         <p class="muted small center">Contenus fournis par MangaDex. Le site se met à jour automatiquement depuis GitHub.</p>
       </div>`;
@@ -612,6 +654,10 @@
       toast('Cache vidé.');
     };
     $('#btn-backup').onclick = backupDialog;
+    $('#btn-old').onclick = () => sheet("Revenir à la version d'avant ? Tes séries et ta lecture sont gardées.", [
+      { label: 'Ouvrir la version précédente', onClick: () => window.MRVersion.goOld() },
+      { label: 'Annuler', onClick: () => {} },
+    ]);
     const apk = $('#btn-apk');
     if (apk) apk.onclick = async () => {
       apk.disabled = true;
@@ -750,6 +796,7 @@
       document.querySelector('.sheet-wrap').dataset.resume = '1';
       return;
     }
+    if ((document.activeElement || {}).id === 'lib-q') return; // recherche en cours : l'écran ne doit pas se redessiner
     if (['library', 'history', 'manga'].includes(route().name) && !document.querySelector('.sheet-wrap')) render();
   }
 
@@ -817,6 +864,7 @@
         <button class="btn" id="btn-follow" disabled>…</button>
         <button class="btn primary" id="btn-read" disabled>Lire</button>
       </div>
+      <div class="chips shelf" id="shelf" hidden></div>
       ${MR.reviews.enabled ? `<a class="rv-link" href="#/avis/${enc(m.source)}/${enc(m.id)}"><span id="rv-sum">Avis</span><span class="muted">Voir les avis</span></a>` : ''}
       ${m.tags && m.tags.length ? `<div class="chips wrap tags">${m.tags.slice(0, 12).map((t) => `<span class="chip sm">${esc(t)}</span>`).join('')}</div>` : ''}
       ${m.description ? `<div class="desc clamp" id="desc">${esc(m.description).replace(/\n/g, '<br>')}</div>` : ''}
@@ -839,6 +887,19 @@
       btn.disabled = false;
       btn.classList.toggle('on', on);
       btn.innerHTML = on ? `${ICON.check} Suivi` : '+ Suivre';
+      paintShelf();
+    };
+    const paintShelf = async () => {
+      const e = await MR.library.get(m.key);
+      const box = $('#shelf');
+      if (!box || route().id !== m.id) return;
+      box.hidden = !e;
+      if (!e) return;
+      box.innerHTML = MR.SHELVES.map(([k, l]) => `<button class="chip ${MR.shelfOf(e) === k ? 'on' : ''}" data-shelf="${k}">${l}</button>`).join('');
+      $$('[data-shelf]', box).forEach((b) => (b.onclick = async () => {
+        await MR.library.update(m.key, { shelf: b.dataset.shelf, shelfAt: Date.now() });
+        paintShelf();
+      }));
     };
     paint(await MR.library.has(m.key));
     btn.onclick = async () => {
@@ -901,6 +962,41 @@
 
     const availLangs = [...new Set(list.map((c) => c.lang))];
     let shown = 120;
+    const canDl = MR.offline.supports(m.source);
+    if (canDl) await MR.offline.ready;
+    if (route().id !== m.id || !box.isConnected) return;
+    const dlIcon = (id) => {
+      const s = MR.offline.status(id);
+      if (!s) return ['', ICON.download, 'Télécharger'];
+      if (s.state === 'done') return ['done', ICON.download, 'Téléchargé'];
+      if (s.state === 'error') return ['error', '!', s.error || 'Échec du téléchargement'];
+      return ['', s.state === 'running' && s.total ? Math.round((s.done / s.total) * 100) + '%' : '…', 'Téléchargement en cours'];
+    };
+    const paintDl = (b) => {
+      const [cls, html, label] = dlIcon(b.dataset.dl);
+      b.className = 'icon-btn ch-dl ' + cls;
+      b.innerHTML = html;
+      b.setAttribute('aria-label', label);
+    };
+    MR.offline.onChange = (id) => $$('[data-dl]', box).forEach((b) => { if (!id || b.dataset.dl === id) paintDl(b); });
+    const download = (wanted) => MR.offline.add(m, list, wanted).catch(() => toast('Téléchargement impossible.'));
+    // Prochains chapitres non lus, dans l'ordre où le lecteur les enchaîne.
+    const nextUnread = (n) => {
+      const out = [];
+      for (let c = target; c && out.length < n; c = MR.reader.neighbor(list, c, 1, langs)) {
+        if (!(prog.chapters[c.id] || {}).read && !MR.offline.status(c.id)) out.push(c);
+      }
+      return out;
+    };
+    const downloadSheet = () => {
+      const max = nextUnread(25).length;
+      if (!max) return toast('Aucun autre chapitre non lu à télécharger.');
+      const n = [5, 10, 25].filter((x, i, a) => !i || max > a[i - 1]).map((x) => Math.min(x, max));
+      sheet('Télécharger pour lire sans connexion', n.map((x) => ({
+        label: x > 1 ? `Les ${x} prochains chapitres non lus` : 'Le prochain chapitre non lu',
+        onClick: () => { download(nextUnread(x)); toast("Téléchargement lancé. Garde l'app ouverte."); },
+      })).concat({ label: 'Voir mes téléchargements', onClick: () => (location.hash = '#/telechargements') }));
+    };
 
     function render() {
       let arr = chapterUi.lang ? list.filter((c) => c.lang === chapterUi.lang) : list;
@@ -910,6 +1006,7 @@
       const readCount = arr.filter((c) => (prog.chapters[c.id] || {}).read).length;
       box.innerHTML = `
         <div class="ch-head"><h2 class="sec">${arr.length} chapitre${arr.length > 1 ? 's' : ''} <span class="muted small">${readCount} lu${readCount > 1 ? 's' : ''}</span></h2>
+          ${canDl && target ? `<button class="btn small" id="ch-dl-all">${ICON.download} Télécharger</button>` : ''}
           <button class="icon-btn" id="ch-sort" aria-label="Inverser l'ordre">${chapterUi.sortAsc ? '↑' : '↓'}</button></div>
         <div class="chips wrap">
           ${availLangs.length > 1 ? `<button class="chip ${!chapterUi.lang ? 'on' : ''}" data-lang="">Toutes</button>${availLangs.map((l) => `<button class="chip ${chapterUi.lang === l ? 'on' : ''}" data-lang="${esc(l)}">${flag(l)}</button>`).join('')}` : ''}
@@ -924,9 +1021,24 @@
               <div class="ch-title">${isNew ? '<b class="new">NEW</b> ' : ''}${esc(c.label)}</div>
               <div class="ch-sub">${flag(c.lang)} ${c.group ? esc(c.group) : ''}${c.publishAt ? (c.group ? ' · ' : '') + new Date(c.publishAt).toLocaleDateString('fr-FR') : ''}${!st.read && st.page ? ` · page ${esc(st.page + 1)}/${esc(st.total)}` : ''}</div>
             </a>
+            ${canDl ? `<button class="icon-btn ch-dl" data-dl="${esc(c.id)}"></button>` : ''}
             <button class="icon-btn ch-mark" data-id="${esc(c.id)}" aria-label="Marquer comme lu">${ICON.check}</button></div>`;
         }).join('')}</div>
         ${arr.length > shown ? '<button class="btn block" id="ch-more">Afficher plus</button>' : ''}`;
+      $$('[data-dl]', box).forEach((b) => {
+        paintDl(b);
+        b.onclick = () => {
+          const c = list.find((x) => x.id === b.dataset.dl);
+          const s = MR.offline.status(c.id);
+          if (!s || s.state === 'error') return download([c]);
+          sheet(c.label, [
+            { label: s.state === 'done' ? 'Supprimer le téléchargement' : 'Annuler le téléchargement', onClick: () => MR.offline.remove([c.id]) },
+            { label: 'Fermer', onClick: () => {} },
+          ]);
+        };
+      });
+      const dlAll = $('#ch-dl-all');
+      if (dlAll) dlAll.onclick = downloadSheet;
       $('#ch-sort').onclick = () => { chapterUi.sortAsc = !chapterUi.sortAsc; render(); };
       const ddb = $('#ch-dd');
       if (ddb) ddb.onclick = () => { chapterUi.dedupe = !chapterUi.dedupe; render(); };
@@ -947,6 +1059,48 @@
       }));
     }
     render();
+  }
+
+  // ---------- Chapitres téléchargés ----------
+  const size = (b) => (b / 1048576).toLocaleString('fr-FR', { maximumFractionDigits: b < 1e7 ? 1 : 0 }) + ' Mo';
+  async function viewDownloads() {
+    const g = setTop('Téléchargements', '', true);
+    await MR.offline.ready;
+    const all = MR.offline.list();
+    const keys = [...new Set(all.map((c) => c.key))];
+    const series = await Promise.all(keys.map((k) => MR.offline.series(k)));
+    if (g !== viewGen) return;
+    const total = all.reduce((a, c) => a + (c.bytes || 0), 0);
+    view.innerHTML = all.length
+      ? `<p class="muted small">${size(total)} sur ce téléphone. Les téléchargements avancent quand l'app est ouverte.</p>` + keys.map((k, i) => {
+        const chs = all.filter((c) => c.key === k).sort((a, b) => (a.chapter.n ?? 1e9) - (b.chapter.n ?? 1e9));
+        const m = (series[i] || {}).manga || { title: '' };
+        const [src, id] = splitKey(k);
+        return `<h2 class="sec"><a href="${MR.link.manga(src, id)}">${esc(m.title)}</a> <span class="muted small">${size(chs.reduce((a, c) => a + (c.bytes || 0), 0))}</span></h2>
+          <div class="list">${chs.map((c) => {
+            const s = MR.offline.status(c.id);
+            const sub = s.state === 'done' ? `${esc(s.total)} pages · ${size(c.bytes || 0)}` : s.state === 'error' ? esc(s.error) : s.state === 'running' ? `page ${esc(s.done)}/${esc(s.total)}` : 'En attente';
+            return `<div class="ch"><a class="ch-link" href="${MR.link.read(k, c.id)}" data-fs><div class="ch-title">${esc(c.chapter.label)}</div><div class="ch-sub">${c.chapter.group ? esc(c.chapter.group) + ' · ' : ''}<span data-dls="${esc(c.id)}">${sub}</span></div></a>
+              <button class="icon-btn" data-rm="${esc(c.id)}" aria-label="Supprimer">${ICON.trash}</button></div>`;
+          }).join('')}</div>
+          <div class="row-actions">${chs.some((c) => c.state === 'error') ? '<button class="btn small" data-again>Réessayer</button>' : ''}<button class="btn small" data-rmall="${esc(k)}">Tout supprimer</button></div>`;
+      }).join('')
+      : '<div class="empty"><p>Aucun chapitre téléchargé.</p><p class="muted">Ouvre une série MangaDex et touche « Télécharger » pour la lire sans connexion.</p></div>';
+    let state = JSON.stringify(all.map((c) => MR.offline.status(c.id).state));
+    MR.offline.onChange = (id) => {
+      if (g !== viewGen) return;
+      const now = JSON.stringify(MR.offline.list().map((c) => MR.offline.status(c.id).state));
+      if (now !== state) { state = now; if (!document.querySelector('.sheet-wrap')) return viewDownloads(); }
+      const s = id && MR.offline.status(id);
+      const el = s && s.state === 'running' && $$('[data-dls]').find((x) => x.dataset.dls === id);
+      if (el) el.textContent = `page ${s.done}/${s.total}`;
+    };
+    $$('[data-rm]').forEach((b) => (b.onclick = () => MR.offline.remove([b.dataset.rm]).then(viewDownloads)));
+    $$('[data-again]').forEach((b) => (b.onclick = () => { MR.offline.resume(); viewDownloads(); }));
+    $$('[data-rmall]').forEach((b) => (b.onclick = () => sheet('Supprimer tous les chapitres téléchargés de cette série ?', [
+      { label: 'Supprimer', onClick: () => MR.offline.remove(MR.offline.list().filter((c) => c.key === b.dataset.rmall).map((c) => c.id)).then(viewDownloads) },
+      { label: 'Annuler', onClick: () => {} },
+    ])));
   }
 
   // ---------- Avis publics ----------
@@ -1173,6 +1327,7 @@
       case 'historique': return { name: 'history' };
       case 'reglages': return { name: 'settings' };
       case 'manga': return { name: 'manga', src: parts[1], id: parts[2] };
+      case 'telechargements': return { name: 'downloads' };
       case 'avis': return { name: MR.reviews.enabled ? 'reviews' : 'library', src: parts[1], id: parts[2] };
       case 'messages': return { name: MR.contact.enabled ? 'messages' : 'library' };
       case 'moderation': return { name: MR.reviews.enabled ? 'moderation' : 'library' };
@@ -1200,10 +1355,11 @@
     }
     const key = location.hash || '#/';
     lastKey = key;
+    MR.offline.onChange = null;
     $$('#tabs a').forEach((a) => a.classList.toggle('on', a.dataset.tab === r.name));
     document.body.dataset.view = r.name;
     view.scrollTop = 0;
-    const fn = { library: viewLibrary, updates: viewUpdates, explore: viewExplore, history: viewHistory, settings: viewSettings, moderation: viewModeration, messages: viewMessages }[r.name];
+    const fn = { library: viewLibrary, updates: viewUpdates, explore: viewExplore, history: viewHistory, settings: viewSettings, moderation: viewModeration, messages: viewMessages, downloads: viewDownloads }[r.name];
     if (fn) await fn();
     else if (r.name === 'manga') await viewManga(r.src, r.id);
     else if (r.name === 'reviews') await viewReviews(r.src, r.id);
@@ -1236,11 +1392,8 @@
     MR.onLibraryChange = () => refreshDot();
     MR.sync.start({ onStatus: paintSync, onSynced });
 
-    // Service worker uniquement dans le navigateur (l'app Android charge toujours la dernière version).
-    const inApp = /LecteurMangaApp/.test(navigator.userAgent) || MR.net.native;
-    if ('serviceWorker' in navigator && location.protocol === 'https:') {
-      if (inApp) navigator.serviceWorker.getRegistrations().then((rs) => rs.forEach((r) => r.unregister())).catch(() => {});
-      else navigator.serviceWorker.register('sw.js').catch(() => {});
+    if ('serviceWorker' in navigator && (location.protocol === 'https:' || MR.net.native)) {
+      navigator.serviceWorker.register('sw.js').catch(() => {}); // garde une copie de l'interface, pour s'ouvrir sans connexion
     }
 
     const canFetch = MR.net.native || MR.settings.get().proxy;
@@ -1254,6 +1407,9 @@
     }
     // Mise à jour de l'APK : vérifiée à chaque ouverture de l'app.
     if (MR.net.native) {
+      MR.offline.resume();
+      MR.native.onResume(() => MR.offline.resume());
+      window.addEventListener('online', () => MR.offline.resume());
       checkApk();
       MR.native.onResume(() => checkApk());
     }

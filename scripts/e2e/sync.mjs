@@ -178,6 +178,15 @@ try {
     assert.equal(await A.page.evaluate(() => MR.library.has('mangadex:a')), true);
   });
 
+  await test('rangement (À lire, Terminé) : le choix le plus récent gagne', async () => {
+    const shelf = (d, v) => d.page.evaluate((x) => MR.library.update('mangadex:a', { shelf: x, shelfAt: Date.now() }), v);
+    await shelf(A, 'todo');
+    await B.page.waitForTimeout(5);
+    await shelf(B, 'done');
+    await A.sync(); await B.sync(); await A.sync();
+    for (const d of [A, B]) assert.equal(await d.page.evaluate(async () => (await MR.library.get('mangadex:a')).shelf), 'done');
+  });
+
   await test('badge « nouveau » : effacé si la série est ouverte ailleurs', async () => {
     await A.page.evaluate(() => MR.library.update('mangadex:a', { newCount: 2, lastUpdate: Date.now() }));
     await A.sync(); await B.sync();

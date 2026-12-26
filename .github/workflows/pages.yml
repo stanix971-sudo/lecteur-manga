@@ -3,7 +3,7 @@ name: Site web (GitHub Pages)
 on:
   push:
     branches: [main]
-    paths: ['web/**', '.github/workflows/pages.yml']
+    paths: ['web/**', 'scripts/version-precedente.sh', '.github/workflows/pages.yml']
   workflow_dispatch:
 
 permissions:
@@ -25,6 +25,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Copie de la version précédente (web/avant/)
+        run: bash scripts/version-precedente.sh
       - name: Numéro de version (force la mise à jour du cache)
         run: |
           BUILD="$(date -u +%Y%m%d%H%M)-${GITHUB_SHA::7}"

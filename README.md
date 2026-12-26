@@ -32,7 +32,13 @@ Application perso pour lire des mangas, manhwas et manhuas, suivre ses séries e
   - zones de tapotement, balayage, curseur de pages, chapitre précédent / suivant, enchaînement automatique ;
   - accès direct à la fiche du manga (bouton ⓘ ou titre), « Retour » ramène à la page en cours ;
   - luminosité, fond noir / gris / blanc, espacement des pages, écran toujours allumé, économie de données ;
+  - marges blanches coupées et doubles pages affichées en deux moitiés (page par page) ;
+  - pages tournées avec les boutons de volume ;
+  - début du chapitre suivant préchargé ;
   - progression enregistrée à la page près.
+- Bibliothèque : recherche, rangement « En cours », « À lire », « Terminé », filtre « Du nouveau ».
+- Lecture sans connexion : chapitres **MangaDex** téléchargés depuis la fiche d'une série, gérés dans **Téléchargements**. Les téléchargements avancent quand l'app est ouverte.
+- Retour possible à la version d'avant le 26/12/2026 (Réglages > **Revenir à la version précédente**), avec les mêmes données. Elle est publiée dans `avant/` par `scripts/version-precedente.sh`.
 - Notifications de nouveaux chapitres en arrière-plan (environ toutes les 30 min, selon Android) pour MangaDex, Anime-Sama et FMTeam ; Asura est vérifié à l'ouverture de l'app.
 - Synchronisation entre appareils avec un compte Google (Réglages) : historique, page en cours, chapitres lus et séries suivies.
 - Avis publics sur chaque série : note sur 5, commentaire et pseudo, signalement et modération (voir [Avis publics](#avis-publics)).
@@ -90,6 +96,8 @@ web/                 Interface (HTML/CSS/JS sans compilation) publiée sur GitHu
   js/core.js         Stockage local (IndexedDB), réglages, bibliothèque, progression
   js/net.js          Réseau : client HTTP natif dans l'app, proxy optionnel dans un navigateur
   js/source-*.js     Sources (mangadex, animesama, fmteam, asura, wp = sites WordPress/Next.js, more = Ninko Comics et MangaBuddy). Ajouter une source = un nouveau fichier avec la même interface
+  js/offline.js      Chapitres téléchargés (MangaDex) pour lire sans connexion
+  js/version.js      Passage à la version précédente et retour
   js/sync.js         Compte Google et synchronisation entre appareils (fusion, Google Drive)
   js/reader.js       Lecteur
   js/app.js          Écrans et navigation
@@ -103,6 +111,7 @@ android-overrides/   Code Android ajouté (plein écran, traduction, mise à jou
 ```bash
 npx http-server web -p 8080   # aperçu de l'interface
 npm install --no-save playwright && npx playwright install chromium
+npm run test:lecture          # lecteur, bibliothèque, hors connexion, version précédente
 npm run test:sync             # synchronisation : deux appareils simulés, faux Google Drive
 ```
 

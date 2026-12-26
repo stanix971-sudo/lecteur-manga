@@ -5,6 +5,8 @@ APK=android/app/build/outputs/apk/debug/app-debug.apk
 adb wait-for-device
 adb install -r -g "$APK"
 adb logcat -c
+# 127.0.0.1 (et non 10.0.2.2) : adresse de confiance, nécessaire à la copie hors connexion de l'interface.
+adb reverse tcp:8080 tcp:8080
 adb shell am start -n com.lecteurmanga.app/.MainActivity
 sleep 15
 node scripts/e2e/test.mjs

@@ -25,7 +25,7 @@
     const target = dir > 0 ? Math.min(...cands.map((c) => c.n)) : Math.max(...cands.map((c) => c.n));
     const rank = (c) => {
       const li = langs.indexOf(c.lang);
-      return (c.groupId && c.groupId === cur.groupId ? 0 : 100) + (c.lang === cur.lang ? 0 : 10) + (li < 0 ? 9 : li);
+      return (MR.offline.has(c.id) ? 0 : 1000) + (c.groupId && c.groupId === cur.groupId ? 0 : 100) + (c.lang === cur.lang ? 0 : 10) + (li < 0 ? 9 : li);
     };
     return cands.filter((c) => c.n === target).sort((a, b) => rank(a) - rank(b))[0];
   }
@@ -48,6 +48,8 @@
     const key = MR.key(srcId, r.id);
 
     if (S && S.chapter && S.chapter.id === r.chapterId && S.key === key) return; // déjà ouvert
+    // Chapitre suivant de la même série : la liste est déjà là, inutile de la redemander au site.
+    const known = S && S.key === key && S.chapters.length ? S.chapters : null;
     teardown();
     root.hidden = false;
     document.body.classList.add('reading');
@@ -56,12 +58,19 @@
 
     let manga, chapters, pages;
     try {
-      [manga, chapters] = await Promise.all([MR.getManga(srcId, r.id), MR.getChapters(srcId, r.id).catch(() => [])]);
+      const saved = await MR.offline.chapter(r.chapterId);
+      if (saved) [manga, chapters] = await savedSeries(srcId, r.id, known);
+      if (!manga) [manga, chapters] = await Promise.all([MR.getManga(srcId, r.id), known || MR.getChapters(srcId, r.id).catch(() => [])]);
       if (token !== openToken) return;
       let chapter = chapters.find((c) => c.id === r.chapterId) || { id: r.chapterId, label: '', shortLabel: '', n: null };
       const s = MR.settings.get();
-      pages = await source.pages(r.chapterId, s.dataSaver);
+      // Dernier chapitre de la liste déjà connue : un nouveau a pu sortir depuis.
+      if (known && !saved && !neighbor(chapters, chapter, 1, s.langs)) chapters = await MR.getChapters(srcId, r.id).catch(() => chapters);
       if (token !== openToken) return;
+      const pre = saved ? null : takePreload(key, r.chapterId, s.dataSaver);
+      const early = pre && (await pre.ready);
+      pages = saved ? MR.offline.pages(saved) : early ? pre.pages : await source.pages(r.chapterId, s.dataSaver);
+      if (token !== openToken) { if (pre) drop(pre); return; }
       const prefs = await seriesPrefs(key);
       await MR.sync.settle(2500); // position venue d'un autre appareil
       if (token !== openToken) return;
@@ -74,23 +83,25 @@
 
       S = {
         key, source, srcId, manga, chapters, chapter, pages,
-        imgs: new Array(pages.urls.length), objectUrls: [],
-        page: start, mode: prefs.mode || autoMode(manga),
-        zoom: 1, ui: true, token, cleanup: [],
+        imgs: early ? pre.imgs : new Array(pages.urls.length), objectUrls: early ? pre.objectUrls : [],
+        page: start, half: 0, fromEnd: r.page === 'last', mode: prefs.mode || autoMode(manga),
+        zoom: 1, ui: true, token, cleanup: [], pre: early ? pre : null,
       };
       S.next = neighbor(chapters, chapter, 1, s.langs);
       S.prev = neighbor(chapters, chapter, -1, s.langs);
       build();
       MR.native.keepAwake(s.keepAwake);
+      MR.native.volumeKeys(s.volumeKeys);
       // Historique & bibliothèque
       MR.history.push({ key, title: manga.title, cover: manga.cover, chapterId: chapter.id, label: chapter.label, page: start, total: pages.urls.length });
       if (await MR.library.has(key)) MR.library.update(key, { lastRead: chapter.shortLabel, lastReadAt: Date.now() });
       saveProgress(true);
+      preloadNext();
     } catch (e) {
       if (token !== openToken) return;
       console.error(e);
       root.innerHTML = `<div class="rd"><div class="rd-loading">
-        <p>${e && e.cors ? "MangaDex bloque la lecture dans un navigateur. Utilise l'application Android." : 'Impossible de charger ce chapitre.'}</p>
+        <p>${!navigator.onLine ? "Pas de connexion internet, et ce chapitre n'est pas téléchargé." : e && e.cors ? "MangaDex bloque la lecture dans un navigateur. Utilise l'application Android." : 'Impossible de charger ce chapitre.'}</p>
         <button class="btn" id="rd-retry">Réessayer</button>
         <button class="btn" id="rd-ext">Ouvrir sur ${esc(source.name)}</button>
         <button class="btn" id="rd-quit">Retour</button></div></div>`;
@@ -116,7 +127,7 @@
   function teardown() {
     if (!S) return;
     S.cleanup.forEach((f) => { try { f(); } catch (e) { /* */ } });
-    S.objectUrls.forEach((u) => URL.revokeObjectURL(u));
+    drop(S);
     clearTimeout(S.autoTimer);
     clearTimeout(S.saveTimer);
     S = null;
@@ -126,21 +137,29 @@
     openToken++;
     if (S) saveProgress(true);
     teardown();
+    if (preload) drop(preload);
+    preload = null;
     root.hidden = true;
     root.innerHTML = '';
     document.body.classList.remove('reading');
     MR.native.exitFullscreen();
     MR.native.keepAwake(false);
+    MR.native.volumeKeys(false);
   }
 
   // ---------- Images ----------
-  function loadPage(i, priority) {
-    if (!S || i < 0 || i >= S.pages.urls.length) return Promise.resolve(null);
-    if (S.imgs[i]) return S.imgs[i];
-    const st = S;
+  // st : chapitre ouvert, ou chapitre suivant en cours de préchargement.
+  function loadPage(i, priority, st = S) {
+    if (!st || i < 0 || i >= st.pages.urls.length) return Promise.resolve(null);
+    if (st.imgs[i]) return st.imgs[i];
     const attempt = async (retry) => {
       if (Date.now() > st.pages.expires) await refreshPages(st);
       const url = st.pages.urls[i];
+      if (st.pages.offline) {
+        const u = URL.createObjectURL(await MR.offline.page(st.chapter.id, i));
+        keepUrl(st, u);
+        return u;
+      }
       try {
         const meta = st.pages.meta && st.pages.meta[i];
         const load = (u0) => MR.net.image(u0, {
@@ -160,7 +179,7 @@
             try { u = await load(alts[k]); } catch (e1) { if (k === alts.length - 1) throw e1; }
           }
         }
-        if (u.startsWith('blob:')) st.objectUrls.push(u);
+        keepUrl(st, u);
         return u;
       } catch (e) {
         st.source.report && st.source.report(url, false, { ms: 0 });
@@ -177,13 +196,76 @@
     return p;
   }
 
+  function keepUrl(st, u) {
+    if (!u.startsWith('blob:')) return;
+    if (st.dead) URL.revokeObjectURL(u); // chapitre fermé entre-temps
+    else st.objectUrls.push(u);
+  }
+  // Libère les images d'un chapitre qu'on ne lit plus.
+  function drop(st) {
+    st.dead = true;
+    if (st.pre) st.pre.dead = true;
+    st.objectUrls.forEach((u) => URL.revokeObjectURL(u));
+  }
+
+  // ---------- Préchargement du chapitre suivant ----------
+  const PRELOAD_AT = 3; // pages restantes
+  const PRELOAD_PAGES = 4;
+  let preload = null;
+  function preloadNext() {
+    if (!S || !S.next || S.page < S.pages.urls.length - PRELOAD_AT) return;
+    const { key, next: chapter, source } = S;
+    const saver = MR.settings.get().dataSaver;
+    if (preload && preload.key === key && preload.chapter.id === chapter.id && preload.saver === saver) return;
+    if (preload) drop(preload);
+    preload = null;
+    if (MR.offline.has(chapter.id)) return;
+    const p = (preload = { key, chapter, source, saver, pages: null, imgs: [], objectUrls: [] });
+    p.ready = source.pages(chapter.id, saver).then((pages) => {
+      p.pages = pages;
+      p.imgs = new Array(pages.urls.length);
+      if (!p.dead) for (let i = 0; i < PRELOAD_PAGES; i++) loadPage(i, false, p).catch(() => {});
+      return true;
+    }).catch(() => {
+      if (preload === p) preload = null; // nouvel essai à la page suivante
+      return false;
+    });
+  }
+  function takePreload(key, chapterId, saver) {
+    const p = preload;
+    preload = null;
+    if (!p) return null;
+    if (p.key === key && p.chapter.id === chapterId && p.saver === saver) return p;
+    drop(p);
+    return null;
+  }
+
+  // Chapitre téléchargé : la fiche et la liste enregistrées suffisent, sans attendre le réseau.
+  async function savedSeries(srcId, id, known) {
+    const s = await MR.offline.series(MR.key(srcId, id));
+    if (!s) return [];
+    if (navigator.onLine) MR.getChapters(srcId, id).then((list) => {
+      if (!S || S.key !== MR.key(srcId, id) || !list.length) return;
+      const langs = MR.settings.get().langs;
+      S.chapters = list;
+      S.next = neighbor(list, S.chapter, 1, langs);
+      S.prev = neighbor(list, S.chapter, -1, langs);
+      $('#rd-next', root).disabled = !S.next;
+      $('#rd-prev', root).disabled = !S.prev;
+    }).catch(() => {});
+    return [s.manga, known || s.chapters];
+  }
+
   let refreshing = null;
+  let refreshingFor = null;
   async function refreshPages(st, force) {
+    if (st.pages.offline) return;
     if (!force && Date.now() < st.pages.expires) return;
-    if (!refreshing) {
-      refreshing = st.source.pages(st.chapter.id, MR.settings.get().dataSaver).then((p) => {
+    if (!refreshing || refreshingFor !== st) {
+      refreshingFor = st;
+      const mine = refreshing = st.source.pages(st.chapter.id, MR.settings.get().dataSaver).then((p) => {
         if (p.urls.length === st.pages.urls.length) st.pages = p;
-      }).finally(() => (refreshing = null));
+      }).finally(() => { if (refreshing === mine) refreshing = null; });
     }
     return refreshing;
   }
@@ -321,7 +403,7 @@
     const n = S.pages.urls.length;
     const p = Math.min(S.page, n - 1);
     const pn = $('.rd-pnum', root);
-    if (pn) pn.textContent = S.page >= n ? 'Fin' : `${p + 1} / ${n}`;
+    if (pn) pn.textContent = S.page >= n ? 'Fin' : `${p + 1} / ${n}${S.split ? ` (${S.half + 1}/2)` : ''}`;
     const r = $('#rd-range');
     if (r && document.activeElement !== r) r.value = p + 1;
     const c = $('#rd-cur');
@@ -350,6 +432,7 @@
     S.page = i;
     updateIndicators();
     saveProgress();
+    preloadNext();
     // En défilement : relance la traduction des pages proches qui avaient été sautées.
     if (S.mode === 'webtoon' && translateActive()) {
       $$('.wt-page.ok .tr-layer[data-skipped]', S.stage).forEach((l) => {
@@ -367,6 +450,9 @@
     S.mode = mode;
     S.page = page;
     S.zoom = 1;
+    S.split = false;
+    S.half = 0;
+    S.fromEnd = false;
     const prefs = await seriesPrefs(S.key);
     prefs.mode = mode;
     await MR.kv.set('prefs:' + S.key, prefs);
@@ -390,10 +476,20 @@
       S.stage.scrollBy({ top: d * S.stage.clientHeight * 0.8, behavior: 'smooth' });
       return;
     }
-    goTo(S.page + d);
+    // Double page coupée en deux : l'autre moitié d'abord.
+    if (S.split && S.page < S.pages.urls.length && S.half + d >= 0 && S.half + d <= 1) {
+      S.half += d;
+      S.zoom = 1;
+      sizePaged();
+      scrollStart();
+      updateIndicators();
+      setUi(false);
+      return;
+    }
+    goTo(S.page + d, false, d < 0);
   }
 
-  function goTo(i, fromSlider) {
+  function goTo(i, fromSlider, fromEnd) {
     if (!S) return;
     const n = S.pages.urls.length;
     if (S.mode === 'webtoon') {
@@ -403,7 +499,7 @@
     }
     if (i < 0) return goChapter(-1);
     if (i > n) return S.next ? goChapter(1) : MR.toast('Dernier chapitre disponible.');
-    showPaged(i);
+    showPaged(i, false, fromEnd);
     if (!fromSlider) setUi(false);
   }
 
@@ -654,19 +750,21 @@
   // ---------- Mode page par page ----------
   function buildPaged() {
     S.stage.className = 'rd-stage pg-stage';
-    S.stage.innerHTML = `<div class="pg-view"><div class="pg-wrap"><img class="pg-img" alt=""><div class="tr-layer"></div></div><div class="pg-spin spinner"></div><div class="pg-err" hidden><p>Image indisponible</p><button class="btn">Réessayer</button></div><div class="pg-end" hidden></div></div>`;
+    S.stage.innerHTML = `<div class="pg-view"><div class="pg-wrap"><div class="pg-in"><img class="pg-img" alt=""><div class="tr-layer"></div></div></div><div class="pg-spin spinner"></div><div class="pg-err" hidden><p>Image indisponible</p><button class="btn">Réessayer</button></div><div class="pg-end" hidden></div></div>`;
     const view = $('.pg-view', S.stage);
     const img = $('.pg-img', S.stage);
     const wrap = $('.pg-wrap', S.stage);
     const layer = $('.tr-layer', S.stage);
-    S.pg = { view, img, wrap, layer };
+    S.pg = { view, img, wrap, layer, inner: $('.pg-in', S.stage) };
     img.onload = () => {
       $('.pg-spin', S.stage).hidden = true;
-      sizePaged();
+      S.pg.box = null;
+      layout(S.fromEnd);
+      scrollStart();
       translateInto(+img.dataset.i, layer);
     };
     $('.pg-err button', S.stage).onclick = (e) => { e.stopPropagation(); showPaged(S.page, true); };
-    const onResize = () => sizePaged();
+    const onResize = () => layout(S.half === 1);
     window.addEventListener('resize', onResize);
     S.cleanup.push(() => window.removeEventListener('resize', onResize));
 
@@ -694,25 +792,96 @@
         else toggleUi();
       },
     });
-    showPaged(S.page);
+    showPaged(S.page, false, S.fromEnd);
+  }
+
+  // Marges unies autour du dessin : renvoie la zone utile, en fractions de l'image.
+  function contentBox(img) {
+    const full = { x: 0, y: 0, w: 1, h: 1 };
+    let data;
+    const cw = 200;
+    const ch = Math.max(1, Math.min(600, Math.round((img.naturalHeight / img.naturalWidth) * cw)));
+    try {
+      const c = document.createElement('canvas');
+      c.width = cw;
+      c.height = ch;
+      const ctx = c.getContext('2d', { willReadFrequently: true });
+      ctx.drawImage(img, 0, 0, cw, ch);
+      data = ctx.getImageData(0, 0, cw, ch).data;
+    } catch (e) {
+      return full; // image illisible par la page (navigateur sans proxy)
+    }
+    const lum = (x, y) => { const i = (y * cw + x) * 4; return 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2]; };
+    // Seules les marges blanches sont coupées ; une ligne compte dès qu'un trait dépasse 0,5 % de sa longueur.
+    const blank = (n, at) => { let ink = 0; for (let k = 0; k < n; k++) if (at(k) < 225) ink++; return ink <= n * 0.005; };
+    const row = (y) => blank(cw, (x) => lum(x, y));
+    const col = (x) => blank(ch, (y) => lum(x, y));
+    let t = 0, b = ch, l = 0, r = cw;
+    while (t < b && row(t)) t++;
+    if (t === b) return full; // page blanche
+    while (b > t && row(b - 1)) b--;
+    while (l < r && col(l)) l++;
+    while (r > l && col(r - 1)) r--;
+    if (r - l < cw * 0.4 || b - t < ch * 0.4) return full; // petit dessin isolé : la mise en page est voulue
+    l = Math.max(0, l - 3); r = Math.min(cw, r + 3); t = Math.max(0, t - 3); b = Math.min(ch, b + 3);
+    return { x: l / cw, y: t / ch, w: (r - l) / cw, h: (b - t) / ch };
+  }
+
+  // Une double page se coupe en deux sur un écran vertical. last : arriver sur la seconde moitié.
+  function layout(last) {
+    if (!S || !S.pg || !S.pg.img.naturalWidth) return;
+    const { view, img } = S.pg;
+    S.split = !!MR.settings.get().splitWide && view.clientWidth < view.clientHeight && img.naturalWidth > img.naturalHeight * 1.2;
+    S.half = S.split && last ? 1 : 0;
+    sizePaged();
+    updateIndicators();
+  }
+
+  // Partie visible de l'image : marges coupées et moitié affichée.
+  function region() {
+    const { img } = S.pg;
+    const box = MR.settings.get().trim ? S.pg.box || (S.pg.box = contentBox(img)) : { x: 0, y: 0, w: 1, h: 1 };
+    if (!S.split) return box;
+    const rtl = S.mode === 'rtl' || (S.mode === 'vertical' && S.manga.origLang === 'ja');
+    const right = rtl ? S.half === 0 : S.half === 1;
+    const x0 = right ? 0.5 : box.x;
+    const x1 = right ? box.x + box.w : 0.5;
+    return x1 - x0 > 0.1 ? { x: x0, y: box.y, w: x1 - x0, h: box.h } : { x: right ? 0.5 : 0, y: box.y, w: 0.5, h: box.h };
+  }
+
+  function scrollStart() {
+    const { view } = S.pg;
+    view.scrollTop = 0;
+    view.scrollLeft = S.mode === 'rtl' ? view.scrollWidth : 0;
   }
 
   function sizePaged() {
     if (!S || !S.pg) return;
-    const { view, img, wrap } = S.pg;
+    const { view, img, wrap, inner } = S.pg;
     if (!img.naturalWidth) return;
+    const z = region();
+    const nw = img.naturalWidth * z.w;
+    const nh = img.naturalHeight * z.h;
     const W = view.clientWidth;
     const H = view.clientHeight;
     const fit = MR.settings.get().fit;
-    const sc = fit === 'width' ? W / img.naturalWidth : fit === 'height' ? H / img.naturalHeight : Math.min(W / img.naturalWidth, H / img.naturalHeight);
-    wrap.style.width = Math.round(img.naturalWidth * sc * S.zoom) + 'px';
-    wrap.style.height = Math.round(img.naturalHeight * sc * S.zoom) + 'px';
+    const sc = fit === 'width' ? W / nw : fit === 'height' ? H / nh : Math.min(W / nw, H / nh);
+    const k = sc * S.zoom;
+    wrap.style.width = Math.round(nw * k) + 'px';
+    wrap.style.height = Math.round(nh * k) + 'px';
+    inner.style.width = img.naturalWidth * k + 'px';
+    inner.style.height = img.naturalHeight * k + 'px';
+    inner.style.left = -z.x * img.naturalWidth * k + 'px';
+    inner.style.top = -z.y * img.naturalHeight * k + 'px';
   }
 
-  function showPaged(i, force) {
+  function showPaged(i, force, fromEnd) {
     if (!S || !S.pg) return;
+    S.split = false;
+    S.half = 0;
+    S.fromEnd = !!fromEnd;
     const n = S.pages.urls.length;
-    const { view, img, wrap, layer } = S.pg;
+    const { img, wrap, layer } = S.pg;
     const endEl = $('.pg-end', S.stage);
     layer.innerHTML = '';
     S.zoom = 1;
@@ -734,13 +903,12 @@
     const changed = S.page !== i;
     S.page = i;
     if (changed || force) saveProgress();
+    preloadNext();
     updateIndicators();
     $('.pg-spin', S.stage).hidden = false;
     img.removeAttribute('src');
     img.dataset.i = i;
     wrap.style.width = wrap.style.height = '';
-    view.scrollTop = 0;
-    view.scrollLeft = S.mode === 'rtl' ? view.scrollWidth : 0;
     if (force) S.imgs[i] = null;
     loadPage(i, true)
       .then((u) => {
@@ -952,7 +1120,7 @@
     const cur = S.chapter;
     const rank = (c) => {
       const li = langs.indexOf(c.lang);
-      return (c.groupId && c.groupId === cur.groupId ? 0 : 100) + (c.lang === cur.lang ? 0 : 10) + (li < 0 ? 9 : li);
+      return (MR.offline.has(c.id) ? 0 : 1000) + (c.groupId && c.groupId === cur.groupId ? 0 : 100) + (c.lang === cur.lang ? 0 : 10) + (li < 0 ? 9 : li);
     };
     const best = new Map();
     const rest = [];
@@ -978,7 +1146,7 @@
         const p = (prog.chapters && prog.chapters[c.id]) || {};
         const on = c.id === st.chapter.id;
         const sub = [c.lang ? String(c.lang).toUpperCase() : '', c.group || '', c.publishAt ? new Date(c.publishAt).toLocaleDateString('fr-FR') : '',
-          !p.read && p.page && !on ? `page ${p.page + 1}/${p.total}` : ''].filter(Boolean).join(' · ');
+          !p.read && p.page && !on ? `page ${p.page + 1}/${p.total}` : '', MR.offline.has(c.id) ? 'téléchargé' : ''].filter(Boolean).join(' · ');
         return `<button class="rd-dr-ch ${on ? 'on' : ''} ${p.read && !on ? 'read' : ''}" data-id="${esc(c.id)}">
           <span class="rd-dr-t">${esc(c.label || c.shortLabel || 'Chapitre')}</span>${sub ? `<span class="rd-dr-s">${esc(sub)}</span>` : ''}
           ${p.read ? '<span class="rd-dr-ok">✓</span>' : ''}</button>`;
@@ -1063,7 +1231,9 @@
       ${seg('bg', [['black', 'Noir'], ['gray', 'Gris'], ['white', 'Blanc']], s.bg)}
       <div class="sheet-title">Luminosité</div>
       <input type="range" min="20" max="100" value="${esc(s.brightness)}" id="rd-bright" class="block-range">
+      ${S.mode !== 'webtoon' ? tog('trim', 'Couper les marges blanches') + tog('splitWide', 'Couper les doubles pages en deux') : ''}
       ${tog('tapZones', 'Zones de tapotement')}
+      ${MR.native.hasVolumeKeys() ? tog('volumeKeys', 'Tourner les pages avec le volume') : ''}
       ${tog('autoNext', 'Chapitre suivant automatique')}
       ${tog('showPageNum', 'Numéro de page')}
       ${tog('keepAwake', "Garder l'écran allumé")}
@@ -1095,6 +1265,9 @@
       const name = t.dataset.tog;
       await MR.settings.set({ [name]: t.checked });
       if (name === 'showPageNum') $('.rd-pnum', root).hidden = !t.checked;
+      if (name === 'trim') sizePaged();
+      if (name === 'splitWide') layout();
+      if (name === 'volumeKeys') MR.native.volumeKeys(t.checked);
       if (name === 'keepAwake') MR.native.keepAwake(t.checked);
       if (name === 'translate') {
         refreshTranslations();
@@ -1110,6 +1283,12 @@
     }));
     $('#rd-ext', el).onclick = () => MR.native.openExternal(S.source.chapterUrl(S.chapter.id, S.manga.id));
   }
+
+  // Boutons de volume : bas = avancer, haut = reculer. Sans effet si un panneau est ouvert.
+  MR.native.onVolume((dir) => {
+    if (!S || !S.el || root.querySelector('.sheet-wrap, .rd-drawer-wrap.open') || document.querySelector('body > .sheet-wrap')) return;
+    step(dir === 'down' ? 1 : -1);
+  });
 
   function handleBack() {
     const sh = root.querySelector('.sheet-wrap');

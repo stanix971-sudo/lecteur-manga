@@ -48,10 +48,11 @@ jobs:
         run: |
           node -e "
             const fs=require('fs');const c=JSON.parse(fs.readFileSync('capacitor.config.json'));
-            c.server.url='http://10.0.2.2:8080/';c.server.cleartext=true;c.server.allowNavigation=['10.0.2.2'];
+            c.server.url='http://127.0.0.1:8080/';c.server.cleartext=true;c.server.allowNavigation=['127.0.0.1'];
             c.plugins.BackgroundRunner.autoStart=false;
             fs.writeFileSync('capacitor.config.json',JSON.stringify(c,null,2));"
-          sed -i "s/__BUILD__/e2e-${GITHUB_SHA::7}/g" web/index.html
+          bash scripts/version-precedente.sh
+          sed -i "s/__BUILD__/e2e-${GITHUB_SHA::7}/g" web/index.html web/sw.js
           npx cap add android
           npx cap sync android
           node scripts/patch-android.mjs

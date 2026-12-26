@@ -59,7 +59,7 @@
     last: newer((a || {}).last, (b || {}).last, (l) => l.at || 0) || null,
   });
 
-  const LIB_FIELDS = ['key', 'source', 'id', 'title', 'cover', 'origLang', 'addedAt', 'lastRead', 'lastReadAt', 'seenAt'];
+  const LIB_FIELDS = ['key', 'source', 'id', 'title', 'cover', 'origLang', 'addedAt', 'lastRead', 'lastReadAt', 'seenAt', 'shelf', 'shelfAt'];
   function mergeLib(a, b) {
     if (!a || !b) return pick(a || b, LIB_FIELDS);
     const top = newer(a, b, (e) => e.lastReadAt || e.addedAt || 0);
@@ -67,6 +67,8 @@
     r.addedAt = Math.max(a.addedAt || 0, b.addedAt || 0);
     const seen = Math.max(a.seenAt || 0, b.seenAt || 0);
     if (seen) r.seenAt = seen;
+    const shelf = newer(a, b, (e) => e.shelfAt || 0);
+    if (shelf.shelfAt) Object.assign(r, pick(shelf, ['shelf', 'shelfAt']));
     return r;
   }
 

@@ -2,6 +2,7 @@
 // Pilote la vraie application via le WebView (Playwright) et écrit un rapport lisible.
 import { _android as android } from 'playwright';
 import fs from 'node:fs';
+import { execSync } from 'node:child_process';
 
 const PKG = 'com.lecteurmanga.app';
 const results = [];
@@ -317,6 +318,18 @@ await step('Chapitre suivant', async () => {
   await page.waitForFunction((b) => location.hash !== b && document.querySelector('.wt-page.ok, .pg-img[src]'), before, { timeout: 60000 });
   return await page.$eval('.rd-t2', (e) => e.textContent);
 });
+await step('Boutons de volume : tournent les pages', async () => {
+  await page.evaluate(() => document.querySelector('.rd-modes .chip[data-mode=ltr]').click());
+  await page.waitForFunction(() => document.querySelector('.rd').dataset.mode === 'ltr' && document.querySelector('.pg-img[src]'), null, { timeout: 60000 });
+  const num = () => page.$eval('.rd-pnum', (e) => e.textContent);
+  const seen = [await num()];
+  for (const code of [25, 24]) {
+    await device.shell('input keyevent ' + code);
+    await page.waitForFunction((b) => document.querySelector('.rd-pnum').textContent !== b, seen[seen.length - 1], { timeout: 15000 });
+    seen.push(await num());
+  }
+  return seen.join(' → ');
+});
 await step('Bouton retour Android (quitte le lecteur)', async () => {
   device.shell('input keyevent 4');
   await page.waitForFunction(() => !document.body.classList.contains('reading'), null, { timeout: 20000 });
@@ -455,6 +468,51 @@ await step('Mise à jour : téléchargement par l’app', async () => {
   if (!r.ready || !r.refused) throw new Error(JSON.stringify(r));
   return `${r.latest} téléchargée par Android ; adresse étrangère refusée`;
 }, 300000);
+await step('Version précédente : aller et retour', async () => {
+  await go('#/reglages');
+  await waitSel('#btn-old');
+  await page.evaluate(() => window.MRVersion.goOld());
+  await page.waitForTimeout(6000);
+  page = await connect();
+  const old = await page.evaluate(async () => ({ path: location.pathname, offline: typeof MR.offline, native: MR.net.native, series: Object.keys(await MR.library.all()).length }));
+  if (!/avant/.test(old.path) || old.offline !== 'undefined' || !old.native || !old.series) throw new Error(JSON.stringify(old));
+  await page.evaluate(() => window.MRVersion.goNew());
+  await page.waitForTimeout(6000);
+  page = await connect();
+  await page.waitForFunction(() => window.MR && MR.offline && !/avant/.test(location.pathname), null, { timeout: 30000 });
+  watchErrors(page);
+  return JSON.stringify(old);
+}, 200000);
+await step('MangaDex : télécharger, puis rouvrir l’app et lire sans réseau', async () => {
+  const c = await page.evaluate(async () => {
+    const lib = Object.values(await MR.library.all()).find((x) => x.source === 'mangadex');
+    const m = await MR.getManga('mangadex', lib.id);
+    const list = await MR.getChapters('mangadex', lib.id);
+    const ch = list.filter((x) => x.pages > 1).sort((a, b) => a.pages - b.pages)[0];
+    await MR.offline.add(m, list, [ch]);
+    await navigator.serviceWorker.ready;
+    return { key: m.key, id: ch.id, pages: ch.pages };
+  });
+  await page.waitForFunction((id) => MR.offline.has(id), c.id, { timeout: 180000 });
+  const sh = (cmd) => execSync(cmd, { stdio: 'pipe' }).toString();
+  try {
+    sh('adb reverse --remove-all');
+    sh('adb shell svc wifi disable');
+    sh('adb shell svc data disable');
+    sh('adb shell am force-stop com.lecteurmanga.app');
+    await new Promise((r) => setTimeout(r, 4000));
+    sh('adb shell am start -n com.lecteurmanga.app/.MainActivity');
+    await new Promise((r) => setTimeout(r, 12000));
+    page = await connect();
+    await page.evaluate((x) => { location.hash = MR.link.read(x.key, x.id, '?p=0'); }, c);
+    await page.waitForFunction(() => { const i = document.querySelector('.wt-page.ok img, .pg-img[src]'); return i && i.naturalWidth > 0; }, null, { timeout: 60000 });
+    return await page.evaluate(() => `${MR.net.native ? 'app native' : 'pas natif'}, ${document.querySelector('.rd-pnum').textContent}, en ligne : ${navigator.onLine}`);
+  } finally {
+    sh('adb shell svc wifi enable');
+    sh('adb shell svc data enable');
+    sh('adb reverse tcp:8080 tcp:8080');
+  }
+}, 400000);
 pageErrors.length ? ko('Aucune erreur JavaScript', [...new Set(pageErrors)].slice(0, 5).join(' | ')) : ok('Aucune erreur JavaScript');
 
 await finish();
