@@ -106,16 +106,23 @@
       const br = P('BackgroundRunner');
       if (!br) return;
       const s = MR.settings.get();
+      await MR.groups.ready;
       const lib = await MR.library.all();
       const series = [];
-      for (const x of Object.values(lib)) {
-        const e = { source: x.source, key: x.key, id: x.id, title: x.title, addedAt: x.addedAt };
-        if (x.source === 'animesama') {
-          // Titres des « œuvres » (une par version de scan) déduits des chapitres connus.
-          const known = (await MR.kv.get('known:' + x.key)) || [];
-          e.oeuvres = [...new Set(known.map((id) => id.slice(0, id.lastIndexOf('|'))))].filter(Boolean);
+      for (const [x] of MR.groups.cluster(Object.values(lib))) {
+        // Le manga suivi, sur chacune des sources que la tâche de fond sait lire.
+        const reached = await MR.groups.reached(x.key);
+        const members = MR.groups.members(x.key);
+        for (const m of members.length ? members : [x]) {
+          if (!['mangadex', 'fmteam', 'animesama'].includes(m.source)) continue;
+          const e = { source: m.source, key: m.key, id: m.id, manga: x.key, reached, title: x.title, addedAt: x.addedAt };
+          if (m.source === 'animesama') {
+            // Titres des « œuvres » (une par version de scan) déduits des chapitres connus.
+            const known = (await MR.kv.get('known:' + m.key)) || [];
+            e.oeuvres = [...new Set(known.map((id) => id.slice(0, id.lastIndexOf('|'))))].filter(Boolean);
+          }
+          series.push(e);
         }
-        if (['mangadex', 'fmteam', 'animesama'].includes(x.source)) series.push(e);
       }
       const lastCheck = (await MR.kv.get('lastCheck')) || Date.now();
       try {

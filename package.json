@@ -7,6 +7,8 @@
     "serve": "npx --yes http-server@14.1.1 web -p 8080 -c-1",
     "test:sync": "node scripts/e2e/sync.mjs",
     "test:lecture": "node scripts/e2e/lecture.mjs",
+    "test:sources": "node scripts/e2e/sources.mjs",
+    "test:fond": "node scripts/e2e/fond.mjs",
     "test:avis": "node scripts/e2e/avis.mjs"
   },
   "dependencies": {

@@ -112,6 +112,16 @@ textarea { height: auto; padding: 10px; font-size: 12px; font-family: ui-monospa
 .ch-dl.error { color: #ff8a7a; }
 .ch-dl svg { width: 20px; height: 20px; }
 
+/* Source et langue d'une série */
+.picks { display: flex; gap: 10px; margin: 8px 0 10px; }
+.picks:empty { display: none; }
+.pick { position: relative; flex: 1; min-width: 0; min-height: 54px; padding: 7px 30px 7px 12px; text-align: left; border: 1px solid var(--line); border-radius: 10px; background: var(--bg2); cursor: pointer; }
+.pick:active { background: var(--bg3); }
+.pick small, .pick span { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pick small { font-size: 11px; color: var(--muted); }
+.pick span { font-size: 14px; font-weight: 600; }
+.pick::after { content: ""; position: absolute; right: 13px; top: 50%; width: 8px; height: 8px; margin-top: -7px; border: solid var(--muted); border-width: 0 2px 2px 0; transform: rotate(45deg); }
+
 /* Listes */
 .list { display: flex; flex-direction: column; }
 .item { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--line); }
@@ -208,6 +218,8 @@ body.reading #app { display: none; }
 .rd.bg-white { background: #fff; }
 .rd-loading { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 24px; text-align: center; color: #ddd; }
 .rd-loading .btn { min-width: 220px; }
+.rd-slow { animation: slow .3s 3s backwards; }
+@keyframes slow { from { opacity: 0; visibility: hidden; } }
 .rd-stage { position: absolute; inset: 0; overflow: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; scrollbar-width: none; }
 .rd-stage::-webkit-scrollbar { display: none; }
 .rd-dim { position: absolute; inset: 0; background: #000; pointer-events: none; z-index: 5; }

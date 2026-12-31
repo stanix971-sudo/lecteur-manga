@@ -44,6 +44,9 @@
       id: m.id,
       key: MR.key('mangadex', m.id),
       title,
+      // Autres titres : servent à retrouver la même série sur les autres sources.
+      altTitles: [...Object.values(a.title || {}), ...['en', 'fr', 'ja-ro', 'ko-ro', 'zh-ro'].flatMap((l) => (a.altTitles || []).map((t) => t[l])), ...(a.altTitles || []).flatMap((t) => Object.values(t))]
+        .filter((t, i, all) => t && t !== title && all.indexOf(t) === i),
       description: pickLang(a.description, langs),
       cover: file ? `${UPLOADS}/covers/${m.id}/${file}.256.jpg` : '',
       coverLarge: file ? `${UPLOADS}/covers/${m.id}/${file}.512.jpg` : '',
@@ -102,9 +105,10 @@
     hasTypes: true,
     kinds: [['popular', 'Populaires'], ['latest', 'Mis à jour'], ['new', 'Nouveaux'], ['rating', 'Mieux notés']],
 
-    async search(query, { offset = 0, type = '' } = {}) {
+    async search(query, { offset = 0, type = '', anyLang = false } = {}) {
       const orig = { manga: ['ja'], manhwa: ['ko'], manhua: ['zh', 'zh-hk'] }[type];
-      const r = await get('/manga', baseListParams({ title: query, offset, originalLanguage: orig, 'order[relevance]': 'desc' }));
+      const any = anyLang ? { hasAvailableChapters: undefined, availableTranslatedLanguage: undefined } : {};
+      const r = await get('/manga', baseListParams(Object.assign({ title: query, offset, originalLanguage: orig, 'order[relevance]': 'desc' }, any)));
       return { items: r.data.map(mapManga), total: r.total };
     },
 
@@ -125,8 +129,8 @@
       return mapManga(r.data);
     },
 
-    async chapters(id) {
-      const s = MR.settings.get();
+    // langs : langues demandées pour cette série (sinon celles des réglages).
+    async chapters(id, langs) {
       const out = [];
       let offset = 0;
       let total = Infinity;
@@ -134,7 +138,7 @@
         const r = await get('/manga/' + id + '/feed', {
           limit: 500,
           offset,
-          translatedLanguage: s.langs,
+          translatedLanguage: langs || MR.settings.get().langs,
           includes: ['scanlation_group'],
           contentRating: ALL_RATINGS,
           includeExternalUrl: 0,
@@ -181,14 +185,13 @@
     },
 
     // Nouveaux chapitres des séries suivies depuis une date.
-    async newChapters(ids, sinceMs) {
-      const s = MR.settings.get();
+    async newChapters(ids, sinceMs, langs) {
       const since = new Date(sinceMs).toISOString().slice(0, 19);
       const out = [];
       for (let i = 0; i < ids.length; i += 100) {
         const r = await get('/chapter', {
           manga: ids.slice(i, i + 100),
-          translatedLanguage: s.langs,
+          translatedLanguage: langs || MR.settings.get().langs,
           publishAtSince: since,
           contentRating: ALL_RATINGS,
           includes: ['scanlation_group'],
