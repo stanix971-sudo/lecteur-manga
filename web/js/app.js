@@ -42,6 +42,13 @@
   const LANG_NAMES = { fr: 'Français', en: 'Anglais', es: 'Espagnol', 'es-la': 'Espagnol (Am. latine)', 'pt-br': 'Portugais (Brésil)', it: 'Italien', de: 'Allemand' };
   const STATUS = { ongoing: 'En cours', completed: 'Terminé', hiatus: 'En pause', cancelled: 'Abandonné' };
   const flag = (l) => FLAGS[l] || esc(l); // la langue vient du site source
+  function langName(l) {
+    if (LANG_NAMES[l]) return LANG_NAMES[l];
+    try {
+      const n = new Intl.DisplayNames(['fr'], { type: 'language' }).of(l);
+      return n[0].toUpperCase() + n.slice(1);
+    } catch (e) { return l; }
+  }
 
   function errorBox(e, retry) {
     let msg = 'Impossible de charger les données.';
@@ -140,13 +147,17 @@
     if (c && !force && Date.now() - c.at < 10 * 60 * 1000) return c.list;
     let list;
     try {
-      list = await getSrc(srcId).chapters(id);
+      // Langue choisie sur la fiche mais absente des réglages : demandée en plus.
+      const { lang } = (await MR.kv.get('prefs:' + key)) || {};
+      const { langs } = MR.settings.get();
+      list = await getSrc(srcId).chapters(id, lang && !langs.includes(lang) ? [lang, ...langs] : langs);
     } catch (e) {
       const s = !force && (await MR.offline.series(key));
       if (s) return s.chapters;
       throw e;
     }
     chapterCache.set(key, { list, at: Date.now() });
+    MR.groups.remember(key, list).catch(() => {});
     if (mangaCache.has(key)) MR.offline.refresh(mangaCache.get(key), list).catch(() => {});
     return list;
   }
@@ -187,7 +198,12 @@
       if (md.length) {
         try {
           const lastCheck = (await MR.kv.get('lastCheck')) || Math.min(...md.map((x) => x.addedAt));
-          const chs = await MR.sources.mangadex.newChapters(md.map((x) => x.id), lastCheck - 3600 * 1000);
+          // Une série lue dans une langue choisie sur sa fiche n'est annoncée que dans cette langue.
+          const langs = MR.settings.get().langs;
+          const own = Object.fromEntries(await Promise.all(md.map(async (x) => [x.id, ((await MR.kv.get('prefs:' + x.key)) || {}).lang])));
+          const asked = [...new Set([...langs, ...Object.values(own).filter(Boolean)])];
+          const chs = (await MR.sources.mangadex.newChapters(md.map((x) => x.id), lastCheck - 3600 * 1000, asked))
+            .filter((c) => (own[c.mangaId] ? own[c.mangaId] === c.lang : langs.includes(c.lang)));
           freshCount += await registerUpdates(chs.map((c) => ({
             key: MR.key('mangadex', c.mangaId), chapterId: c.id, label: c.label, shortLabel: c.shortLabel, lang: c.lang, group: c.group, num: c.num, at: Date.parse(c.publishAt),
           })), libAll);
@@ -278,7 +294,7 @@
   const plain = (s) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
   async function viewLibrary() {
     const g = setTop('Bibliothèque', `${MR.offline.supports('mangadex') ? `<a class="icon-btn" href="#/telechargements" aria-label="Téléchargements">${ICON.download}</a>` : ''}<button class="icon-btn" id="btn-sort" aria-label="Trier">${ICON.sort}</button><button class="icon-btn" id="btn-check" aria-label="Vérifier">${ICON.refresh}</button>`);
-    const [lib, hist] = await Promise.all([MR.library.all(), MR.history.all()]);
+    const [lib, hist] = await Promise.all([MR.library.all(), MR.history.all(), MR.groups.ready]);
     if (g !== viewGen) return;
     let items = Object.values(lib);
     const sorters = {
@@ -287,8 +303,11 @@
       alpha: (a, b) => a.title.localeCompare(b.title, 'fr'),
       added: (a, b) => b.addedAt - a.addedAt,
     };
+    // Un manga suivi sur plusieurs sources : une seule carte, celle lue en dernier.
+    items.sort(sorters.recent);
+    items = MR.groups.cluster(items).map((c) => (c.length > 1 ? Object.assign({}, c[0], { newCount: Math.max(...c.map((x) => x.newCount || 0)) }) : c[0]));
     items.sort(sorters[libSort] || sorters.recent);
-    const cont = hist.slice(0, 12);
+    const cont = MR.groups.cluster(hist).map((c) => c[0]).slice(0, 12);
     view.innerHTML = `${browserBanner()}
       ${MR.sync.state().needsLogin ? `<div class="banner"><strong>Synchronisation en pause</strong><p>Google demande de confirmer ta connexion pour continuer.</p><button class="btn primary" id="btn-relogin">Reprendre</button></div>` : ''}
       ${MR.apkUpdate ? `<div class="banner"><strong>Mise à jour de l'app disponible (${esc(MR.apkUpdate.latest)})</strong><p>Installe-la pour profiter des dernières nouveautés.</p><button class="btn primary" id="btn-apk-upd">Mettre à jour</button></div>` : ''}
@@ -384,7 +403,14 @@
     return out;
   }
 
-  const exploreState = { source: localStorage.getItem('exploreSource') || 'all', q: '', type: '', kind: 'latest', items: [], groups: null, total: 0, scroll: 0 };
+  // Carte d'un manga trouvé sur plusieurs sources : on ouvre celle qui a la langue préférée.
+  function bestOf(cluster) {
+    const langs = MR.settings.get().langs;
+    const rank = (m) => Math.min(99, ...MR.groups.langsOf(m).map((l) => langs.indexOf(l)).filter((i) => i >= 0));
+    return cluster.reduce((a, b) => (rank(b) < rank(a) ? b : a));
+  }
+
+  const exploreState = { source: localStorage.getItem('exploreSource') || 'all', q: '', type: '', kind: 'latest', items: [], total: 0, scroll: 0 };
   async function viewExplore() {
     setTop('Explorer');
     const st = exploreState;
@@ -405,7 +431,6 @@
     async function loadAll() {
       const my = ++reqId;
       st.items = [];
-      st.groups = null;
       results.innerHTML = '<div class="spinner"></div>';
       const settled = await Promise.allSettled(srcIds.map((k) => {
         const s2 = MR.sources[k];
@@ -417,8 +442,12 @@
       const lists = settled.map((r) => (r.status === 'fulfilled' ? r.value.items.slice(0, 30) : []));
       lists.flat().forEach(MR.cacheManga);
       const failed = srcIds.filter((k, i) => settled[i].status !== 'fulfilled').map((k) => MR.sources[k].name);
-      if (st.q) st.groups = srcIds.map((k, i) => ({ id: k, items: lists[i], failed: settled[i].status !== 'fulfilled' }));
-      else st.items = interleave(lists);
+      await MR.groups.ready;
+      if (my !== reqId) return;
+      st.items = MR.groups.cluster(interleave(lists)).map((c) => {
+        MR.groups.hint(c);
+        return Object.assign({}, bestOf(c), { also: c.length - 1 });
+      });
       st.failed = failed;
       if (!lists.flat().length && settled.every((r) => r.status !== 'fulfilled')) {
         results.innerHTML = '';
@@ -433,7 +462,6 @@
       const my = ++reqId;
       if (reset) {
         st.items = [];
-        st.groups = null;
         st.total = 0;
         results.innerHTML = '<div class="spinner"></div>';
       }
@@ -451,19 +479,12 @@
         results.appendChild(errorBox(e, () => load(true)));
       }
     }
-    const badge = (m) => (isAll ? `<span class="src-badge">${esc(getSrc(m.source).name)}</span>` : '');
+    const badge = (m) => (isAll ? `<span class="src-badge">${esc(getSrc(m.source).name)}${m.also ? ` +${m.also}` : ''}</span>` : '');
     function render() {
       const warn = isAll && st.failed && st.failed.length ? `<p class="muted small">Indisponible pour l'instant : ${esc(st.failed.join(', '))}</p>` : '';
-      if (st.groups) {
-        const gs = st.groups.filter((g2) => g2.items.length);
-        results.innerHTML = warn + (gs.length
-          ? gs.map((g2) => `<h2 class="sec">${esc(MR.sources[g2.id].name)} <span class="muted">${g2.items.length}</span></h2><div class="grid">${g2.items.map((m) => card(m)).join('')}</div>`).join('')
-          : '<div class="empty"><p>Aucun résultat.</p></div>');
-      } else {
-        results.innerHTML = warn + (st.items.length
-          ? `<div class="grid">${st.items.map((m) => card(m, badge(m))).join('')}</div>${!isAll && st.items.length < Math.min(st.total, 9900) ? '<button class="btn block" id="more">Charger plus</button>' : ''}`
-          : '<div class="empty"><p>Aucun résultat.</p></div>');
-      }
+      results.innerHTML = warn + (st.items.length
+        ? `<div class="grid">${st.items.map((m) => card(m, badge(m))).join('')}</div>${!isAll && st.items.length < Math.min(st.total, 9900) ? '<button class="btn block" id="more">Charger plus</button>' : ''}`
+        : '<div class="empty"><p>Aucun résultat.</p></div>');
       hydrate(results);
       const more = $('#more');
       if (more) more.onclick = () => { more.disabled = true; more.textContent = 'Chargement…'; load(false); };
@@ -485,13 +506,12 @@
       st.source = b.dataset.k;
       localStorage.setItem('exploreSource', st.source);
       st.items = [];
-      st.groups = null;
       st.type = '';
       viewExplore();
     }));
     $$('#kinds .chip').forEach((b) => (b.onclick = () => { st.kind = b.dataset.k; $$('#kinds .chip').forEach((x) => x.classList.toggle('on', x === b)); load(true); }));
 
-    if (st.items.length || st.groups) {
+    if (st.items.length) {
       render();
       requestAnimationFrame(() => (view.scrollTop = st.scroll));
     } else load(true);
@@ -499,8 +519,10 @@
 
   async function viewHistory() {
     const g = setTop('Historique');
-    const hist = await MR.history.all();
+    const [all] = await Promise.all([MR.history.all(), MR.groups.ready]);
     if (g !== viewGen) return;
+    const same = MR.groups.cluster(all);
+    const hist = same.map((c) => c[0]);
     view.innerHTML = hist.length
       ? `<div class="list">${hist.map((h) => `<div class="item">
           <a class="item-link" href="${MR.link.read(h.key, h.chapterId)}">
@@ -511,7 +533,10 @@
           <button class="icon-btn" data-del="${esc(h.key)}" aria-label="Supprimer">${ICON.trash}</button></div>`).join('')}</div>`
       : '<div class="empty"><p>Aucune lecture récente.</p></div>';
     hydrate();
-    $$('[data-del]').forEach((b) => (b.onclick = async () => { await MR.history.remove(b.dataset.del); viewHistory(); }));
+    $$('[data-del]').forEach((b) => (b.onclick = async () => {
+      for (const h of same.find((c) => c[0].key === b.dataset.del)) await MR.history.remove(h.key);
+      viewHistory();
+    }));
   }
 
   async function viewSettings() {
@@ -827,7 +852,8 @@
   async function viewManga(srcId, id) {
     const key = MR.key(srcId, id);
     const g = setTop('', `<button class="icon-btn" id="btn-web" aria-label="Ouvrir sur le site">${ICON.web}</button>`, true);
-    const cached = mangaCache.get(key) || (await MR.library.get(key));
+    if (moving !== key) moving = null;
+    const cached = mangaCache.get(key) || (await MR.library.get(key)) || (await knownSeries(srcId, id));
     if (g !== viewGen) return;
     view.innerHTML = '<div class="spinner"></div>';
     if (cached) renderHead(cached, null);
@@ -836,20 +862,134 @@
       m = await getManga(srcId, id);
     } catch (e) {
       if (g !== viewGen) return;
-      view.innerHTML = '';
-      view.appendChild(errorBox(e, () => viewManga(srcId, id)));
-      return;
-    }
-    if (g !== viewGen || route().id !== id) return;
-    // Met à jour la bibliothèque et efface le badge « nouveau ».
-    if (await MR.library.has(key)) {
-      await MR.library.update(key, { title: m.title, cover: m.cover, origLang: m.origLang, newCount: 0, seenAt: Date.now() });
-      refreshDot();
+      if (!cached) {
+        view.innerHTML = '';
+        view.appendChild(errorBox(e, () => viewManga(srcId, id)));
+        return;
+      }
+      // Site indisponible : la fiche connue reste affichée, avec ses autres sources.
+      m = Object.assign({ source: srcId, id, key }, cached);
     }
     if (g !== viewGen) return;
+    // Met à jour la bibliothèque et efface le badge « nouveau ».
+    if (await MR.library.has(key)) {
+      await MR.library.update(key, { title: m.title, cover: m.cover, origLang: m.origLang });
+    }
+    for (const k of await MR.groups.followed(key)) await MR.library.update(k, { newCount: 0, seenAt: Date.now() });
+    refreshDot();
+    if (g !== viewGen) return;
     renderHead(m, true);
-    $('#btn-web').onclick = () => m.url && MR.native.openExternal(m.url);
+    const url = m.url || (getSrc(srcId).mangaUrl && getSrc(srcId).mangaUrl(id));
+    $('#btn-web').onclick = () => url && MR.native.openExternal(url);
+    await MR.groups.open(m);
+    if (g !== viewGen) return;
+    await paintSources(m);
+    loadChapters(m).then(() => { if (g === viewGen) findSources(m); });
+  }
+
+  // Titre et couverture d'une série dont le site ne répond pas : historique, ou groupe de sources.
+  async function knownSeries(srcId, id) {
+    const key = MR.key(srcId, id);
+    await MR.groups.ready;
+    const h = (await MR.history.all()).find((x) => x.key === key) || MR.groups.members(key).find((x) => x.key === key);
+    return h ? { source: srcId, id, key, title: h.title, cover: h.cover } : null;
+  }
+  const onFiche = (m) => { const r = route(); return r.name === 'manga' && r.src === m.source && r.id === m.id; };
+
+  // ---------- Sources et langues d'un même manga ----------
+  let moving = null; // source choisie à la main : le suivi la rejoint une fois ses chapitres chargés
+  function switchTo(m, to) {
+    moving = to.key;
+    location.replace(MR.link.manga(to.source, to.id));
+  }
+  const canSearch = () => MR.net.native || !!MR.settings.get().proxy;
+  async function findSources(m, force) {
+    if (!canSearch()) return;
+    const refresh = () => { if (onFiche(m)) paintSources(m); };
+    const p = MR.groups.find(m, { force, onFound: refresh });
+    refresh();
+    await p.catch(() => {});
+    const c = chapterCache.get(m.key);
+    if (c) MR.groups.remember(m.key, c.list).catch(() => {});
+    refresh();
+  }
+  async function paintSources(m) {
+    const prefs = (await MR.kv.get('prefs:' + m.key)) || {};
+    const box = $('#sources-box');
+    if (!box || !onFiche(m)) return;
+    const mine = MR.settings.get().langs;
+    const all = MR.groups.members(m.key);
+    const cur = all.find((x) => x.key === m.key);
+    if (!cur) return;
+    const rank = (l) => (mine.includes(l) ? mine.indexOf(l) : 99);
+    const flags = (langs) => {
+      const known = langs.filter((l) => mine.includes(l) || l === prefs.lang).sort((a, b) => rank(a) - rank(b));
+      const rest = langs.length - known.length;
+      return known.map(flag).join(' ') + (rest ? ` +${rest}` : '');
+    };
+    const langs = [...new Set(all.flatMap((x) => x.langs))].sort((a, b) => rank(a) - rank(b) || langName(a).localeCompare(langName(b), 'fr'));
+    const lang = prefs.lang || (cur.langs.length === 1 ? cur.langs[0] : '');
+    const busy = MR.groups.searching(m.key);
+    box.innerHTML = `
+      <button class="pick" id="pick-source"><small>Source${all.length > 1 ? ` · ${all.length} disponibles` : busy ? ' · recherche…' : ''}</small><span>${esc(getSrc(m.source).name)}</span></button>
+      <button class="pick" id="pick-lang"><small>Langue${langs.length > 1 ? ` · ${langs.length} disponibles` : ''}</small><span>${lang ? `${flag(lang)} ${esc(langName(lang))}` : 'Toutes mes langues'}</span></button>`;
+    offerSwitch(m);
+    $('#pick-source').onclick = () => sheet('Lire sur', all.map((x) => ({
+      label: `${getSrc(x.source).name}  ${flags(x.langs)}`,
+      active: x.key === m.key,
+      onClick: () => { if (x.key !== m.key) switchTo(m, x); },
+    })).concat(
+      canSearch() ? { label: busy ? 'Recherche en cours…' : 'Chercher sur les autres sources', onClick: () => { if (!busy) findSources(m, true).then(() => { if (onFiche(m)) toast(sourceCount(m)); }); } } : [],
+      all.length > 1 ? { label: "Une source n'est pas le bon manga", onClick: () => sheet('Laquelle retirer ?', all.filter((x) => x.key !== m.key).map((x) => ({
+        label: `${getSrc(x.source).name} : ${x.title}`,
+        onClick: async () => { await MR.groups.split(x.key); toast('Source retirée.'); if (onFiche(m)) paintSources(m); },
+      }))) } : [],
+    ));
+    $('#pick-lang').onclick = () => {
+      if (!langs.length) return toast('Langues inconnues pour cette série.');
+      const where = (l) => all.filter((x) => x.langs.includes(l));
+      const several = cur.langs.length > 1;
+      sheet('Langue des chapitres', (several ? [{ label: 'Toutes mes langues', active: !lang, onClick: () => pickLang(m, '') }] : []).concat(langs.map((l) => ({
+        label: `${FLAGS[l] ? FLAGS[l] + ' ' : ''}${langName(l)}  ·  ${where(l).map((x) => getSrc(x.source).name).join(', ')}`,
+        active: l === lang,
+        onClick: () => pickLang(m, l, where(l)),
+      }))));
+    };
+  }
+  // Chapitres impossibles à charger alors que le manga existe ailleurs.
+  function offerSwitch(m) {
+    const err = $('#ch-error');
+    if (!err || $('#ch-switch') || MR.groups.members(m.key).length < 2) return;
+    err.insertAdjacentHTML('beforeend', ' <button class="btn primary" id="ch-switch">Changer de source</button>');
+    $('#ch-switch').onclick = () => $('#pick-source').click();
+  }
+  const sourceCount = (m) => { const n = MR.groups.members(m.key).length; return n > 1 ? `Disponible sur ${n} sources.` : 'Aucune autre source trouvée.'; };
+  // Garde la source affichée si elle a cette langue, sinon passe à la première qui l'a.
+  async function pickLang(m, lang, where = []) {
+    const to = !lang || where.some((x) => x.key === m.key) ? m : where[0];
+    const prefs = (await MR.kv.get('prefs:' + to.key)) || {};
+    await MR.kv.set('prefs:' + to.key, Object.assign(prefs, { lang }));
+    chapterCache.delete(to.key);
+    if (to !== m) return switchTo(m, to);
+    if (!onFiche(m)) return;
+    $('#chapters').innerHTML = '<div class="spinner"></div>';
+    $('#btn-read').disabled = true;
+    paintSources(m);
     loadChapters(m);
+  }
+  // Le manga reste suivi une seule fois : sur la source choisie, qui donne aussi les alertes.
+  async function moveFollow(m, list) {
+    const old = await MR.groups.followed(m.key);
+    if (!old.length || (old.length === 1 && old[0] === m.key)) return;
+    const lib = await MR.library.all();
+    const last = old.map((k) => lib[k]).sort((a, b) => (b.lastReadAt || 0) - (a.lastReadAt || 0))[0];
+    const entry = { key: m.key, source: m.source, id: m.id, title: m.title, cover: m.cover, origLang: m.origLang, seenAt: Date.now() };
+    for (const f of ['lastRead', 'lastReadAt', 'shelf', 'shelfAt']) if (last[f] !== undefined) entry[f] = last[f];
+    await MR.kv.set('known:' + m.key, list.map((c) => c.id)); // seuls les chapitres à venir sont annoncés
+    await MR.library.add(entry);
+    for (const k of old) if (k !== m.key) await MR.library.remove(k);
+    MR.native.syncBackground();
+    toast(`Suivi et alertes : maintenant sur ${getSrc(m.source).name}.`);
   }
 
   function renderHead(m, full) {
@@ -865,6 +1005,7 @@
         <button class="btn primary" id="btn-read" disabled>Lire</button>
       </div>
       <div class="chips shelf" id="shelf" hidden></div>
+      <div class="picks" id="sources-box"></div>
       ${MR.reviews.enabled ? `<a class="rv-link" href="#/avis/${enc(m.source)}/${enc(m.id)}"><span id="rv-sum">Avis</span><span class="muted">Voir les avis</span></a>` : ''}
       ${m.tags && m.tags.length ? `<div class="chips wrap tags">${m.tags.slice(0, 12).map((t) => `<span class="chip sm">${esc(t)}</span>`).join('')}</div>` : ''}
       ${m.description ? `<div class="desc clamp" id="desc">${esc(m.description).replace(/\n/g, '<br>')}</div>` : ''}
@@ -876,7 +1017,7 @@
       setupFollow(m);
       if (MR.reviews.enabled) MR.reviews.summary(m.key).then((s) => {
         const el = $('#rv-sum');
-        if (el && route().id === m.id) el.innerHTML = s.count ? rating(s) : 'Pas encore de note';
+        if (el && onFiche(m)) el.innerHTML = s.count ? rating(s) : 'Pas encore de note';
       }).catch(() => {});
     }
   }
@@ -890,21 +1031,23 @@
       paintShelf();
     };
     const paintShelf = async () => {
-      const e = await MR.library.get(m.key);
+      const [k0] = await MR.groups.followed(m.key);
+      const e = k0 && (await MR.library.get(k0));
       const box = $('#shelf');
-      if (!box || route().id !== m.id) return;
+      if (!box || !onFiche(m)) return;
       box.hidden = !e;
       if (!e) return;
       box.innerHTML = MR.SHELVES.map(([k, l]) => `<button class="chip ${MR.shelfOf(e) === k ? 'on' : ''}" data-shelf="${k}">${l}</button>`).join('');
       $$('[data-shelf]', box).forEach((b) => (b.onclick = async () => {
-        await MR.library.update(m.key, { shelf: b.dataset.shelf, shelfAt: Date.now() });
+        await MR.library.update(k0, { shelf: b.dataset.shelf, shelfAt: Date.now() });
         paintShelf();
       }));
     };
-    paint(await MR.library.has(m.key));
+    paint((await MR.groups.followed(m.key)).length > 0);
     btn.onclick = async () => {
-      if (await MR.library.has(m.key)) {
-        await MR.library.remove(m.key);
+      const on = await MR.groups.followed(m.key);
+      if (on.length) {
+        for (const k of on) await MR.library.remove(k);
         paint(false);
         toast('Retiré de la bibliothèque');
       } else {
@@ -918,19 +1061,34 @@
     };
   }
 
-  const chapterUi = { sortAsc: false, dedupe: true, lang: '' };
+  const chapterUi = { sortAsc: false, dedupe: true };
   async function loadChapters(m) {
     const box = $('#chapters');
-    let list;
+    let all; // toutes les langues demandées
     try {
-      list = await getChapters(m.source, m.id);
+      all = await getChapters(m.source, m.id);
     } catch (e) {
+      if (!box.isConnected) return;
+      const err = errorBox(e, () => { box.innerHTML = '<div class="spinner"></div>'; loadChapters(m); });
+      err.id = 'ch-error';
       box.innerHTML = '';
-      box.appendChild(errorBox(e, () => loadChapters(m)));
+      box.appendChild(err);
+      offerSwitch(m);
       return;
     }
-    if (route().id !== m.id) return;
-    const prog = await MR.progress.get(m.key);
+    const [prog, other, prefs] = await Promise.all([MR.progress.get(m.key), MR.groups.elsewhere(m.key), MR.kv.get('prefs:' + m.key)]);
+    if (!onFiche(m) || !box.isConnected) return;
+    if (moving === m.key && all.length) {
+      moving = null;
+      moveFollow(m, all).catch((e) => console.error('suivi', e));
+    }
+    const lang = (prefs || {}).lang;
+    const list = lang ? all.filter((c) => c.lang === lang) : all;
+    // Lu ici, ou sur une autre source (même numéro de chapitre).
+    const isRead = (c) => {
+      const own = prog.chapters[c.id] || {};
+      return !!own.read || (!own.readAt && c.n != null && other.read.has(c.n)); // readAt sans read : remis en « non lu » ici
+    };
     const langs = MR.settings.get().langs;
     const readBtn = $('#btn-read');
 
@@ -939,7 +1097,12 @@
     const dd = sortedAsc(dedupe(list, langs));
     let target = null;
     let label = 'Lire';
-    if (prog.last && list.find((c) => c.id === prog.last.chapterId)) {
+    const from = other.last && other.last.at > ((prog.last || {}).at || 0) ? other.last : null;
+    const resume = from && (dd.find((c) => c.n != null && (from.done ? c.n > from.n : c.n >= from.n)) || dd.filter((c) => c.n === from.n)[0]);
+    if (resume) {
+      target = resume;
+      label = (from.done && resume.n === from.n ? 'Relire · ' : 'Continuer · ') + target.shortLabel;
+    } else if (prog.last && list.find((c) => c.id === prog.last.chapterId)) {
       const lastCh = list.find((c) => c.id === prog.last.chapterId);
       const st = prog.chapters[lastCh.id] || {};
       if (st.read) {
@@ -960,11 +1123,10 @@
       readBtn.onclick = () => { MR.native.enterFullscreen(); location.hash = MR.link.read(m.key, target.id); };
     } else readBtn.textContent = 'Aucun chapitre';
 
-    const availLangs = [...new Set(list.map((c) => c.lang))];
     let shown = 120;
     const canDl = MR.offline.supports(m.source);
     if (canDl) await MR.offline.ready;
-    if (route().id !== m.id || !box.isConnected) return;
+    if (!onFiche(m) || !box.isConnected) return;
     const dlIcon = (id) => {
       const s = MR.offline.status(id);
       if (!s) return ['', ICON.download, 'Télécharger'];
@@ -979,12 +1141,12 @@
       b.setAttribute('aria-label', label);
     };
     MR.offline.onChange = (id) => $$('[data-dl]', box).forEach((b) => { if (!id || b.dataset.dl === id) paintDl(b); });
-    const download = (wanted) => MR.offline.add(m, list, wanted).catch(() => toast('Téléchargement impossible.'));
+    const download = (wanted) => MR.offline.add(m, all, wanted).catch(() => toast('Téléchargement impossible.'));
     // Prochains chapitres non lus, dans l'ordre où le lecteur les enchaîne.
     const nextUnread = (n) => {
       const out = [];
       for (let c = target; c && out.length < n; c = MR.reader.neighbor(list, c, 1, langs)) {
-        if (!(prog.chapters[c.id] || {}).read && !MR.offline.status(c.id)) out.push(c);
+        if (!isRead(c) && !MR.offline.status(c.id)) out.push(c);
       }
       return out;
     };
@@ -999,27 +1161,25 @@
     };
 
     function render() {
-      let arr = chapterUi.lang ? list.filter((c) => c.lang === chapterUi.lang) : list;
-      if (chapterUi.dedupe && !chapterUi.lang) arr = dedupe(arr, langs);
-      arr = sortedAsc(arr);
+      const arr = sortedAsc(chapterUi.dedupe ? dedupe(list, langs) : list);
       if (!chapterUi.sortAsc) arr.reverse();
-      const readCount = arr.filter((c) => (prog.chapters[c.id] || {}).read).length;
+      const readCount = arr.filter(isRead).length;
       box.innerHTML = `
         <div class="ch-head"><h2 class="sec">${arr.length} chapitre${arr.length > 1 ? 's' : ''} <span class="muted small">${readCount} lu${readCount > 1 ? 's' : ''}</span></h2>
           ${canDl && target ? `<button class="btn small" id="ch-dl-all">${ICON.download} Télécharger</button>` : ''}
           <button class="icon-btn" id="ch-sort" aria-label="Inverser l'ordre">${chapterUi.sortAsc ? '↑' : '↓'}</button></div>
         <div class="chips wrap">
-          ${availLangs.length > 1 ? `<button class="chip ${!chapterUi.lang ? 'on' : ''}" data-lang="">Toutes</button>${availLangs.map((l) => `<button class="chip ${chapterUi.lang === l ? 'on' : ''}" data-lang="${esc(l)}">${flag(l)}</button>`).join('')}` : ''}
-          ${!chapterUi.lang ? `<button class="chip ${chapterUi.dedupe ? 'on' : ''}" id="ch-dd">1 version par chapitre</button>` : ''}
+          <button class="chip ${chapterUi.dedupe ? 'on' : ''}" id="ch-dd">1 version par chapitre</button>
         </div>
-        ${arr.length ? '' : m.source === 'mangadex' ? `<div class="empty"><p>Aucun chapitre disponible dans tes langues (${langs.map(flag).join(' ')}).</p><p class="muted small">Ajoute d'autres langues dans Réglages.</p></div>` : '<div class="empty"><p>Aucun chapitre trouvé.</p></div>'}
+        ${arr.length ? '' : m.source === 'mangadex' ? `<div class="empty"><p>Aucun chapitre disponible ${lang ? 'dans cette langue' : `dans tes langues (${langs.map(flag).join(' ')})`}.</p><p class="muted small">Choisis une autre langue ou une autre source plus haut.</p></div>` : '<div class="empty"><p>Aucun chapitre trouvé.</p></div>'}
         <div class="list ch-list">${arr.slice(0, shown).map((c) => {
           const st = prog.chapters[c.id] || {};
-          const isNew = !st.read && !st.page && c.publishAt && Date.now() - Date.parse(c.publishAt) < 3 * 86400000;
-          return `<div class="ch ${st.read ? 'read' : ''}">
+          const read = isRead(c);
+          const isNew = !read && !st.page && c.publishAt && Date.now() - Date.parse(c.publishAt) < 3 * 86400000;
+          return `<div class="ch ${read ? 'read' : ''}">
             <a class="ch-link" href="${MR.link.read(m.key, c.id)}" data-fs>
               <div class="ch-title">${isNew ? '<b class="new">NEW</b> ' : ''}${esc(c.label)}</div>
-              <div class="ch-sub">${flag(c.lang)} ${c.group ? esc(c.group) : ''}${c.publishAt ? (c.group ? ' · ' : '') + new Date(c.publishAt).toLocaleDateString('fr-FR') : ''}${!st.read && st.page ? ` · page ${esc(st.page + 1)}/${esc(st.total)}` : ''}</div>
+              <div class="ch-sub">${flag(c.lang)} ${c.group ? esc(c.group) : ''}${c.publishAt ? (c.group ? ' · ' : '') + new Date(c.publishAt).toLocaleDateString('fr-FR') : ''}${!read && st.page ? ` · page ${esc(st.page + 1)}/${esc(st.total)}` : ''}</div>
             </a>
             ${canDl ? `<button class="icon-btn ch-dl" data-dl="${esc(c.id)}"></button>` : ''}
             <button class="icon-btn ch-mark" data-id="${esc(c.id)}" aria-label="Marquer comme lu">${ICON.check}</button></div>`;
@@ -1042,14 +1202,13 @@
       $('#ch-sort').onclick = () => { chapterUi.sortAsc = !chapterUi.sortAsc; render(); };
       const ddb = $('#ch-dd');
       if (ddb) ddb.onclick = () => { chapterUi.dedupe = !chapterUi.dedupe; render(); };
-      $$('[data-lang]', box).forEach((b) => (b.onclick = () => { chapterUi.lang = b.dataset.lang; render(); }));
       const more = $('#ch-more');
       if (more) more.onclick = () => { shown += 300; render(); };
       $$('.ch-mark', box).forEach((b) => (b.onclick = () => {
         const c = list.find((x) => x.id === b.dataset.id);
-        const isRead = (prog.chapters[c.id] || {}).read;
+        const read = isRead(c);
         sheet(c.label, [
-          { label: isRead ? 'Marquer comme non lu' : 'Marquer comme lu', onClick: async () => { Object.assign(prog, await MR.progress.setRead(m.key, [c.id], !isRead)); render(); } },
+          { label: read ? 'Marquer comme non lu' : 'Marquer comme lu', onClick: async () => { Object.assign(prog, await MR.progress.setRead(m.key, [c.id], !read)); render(); } },
           { label: 'Marquer ce chapitre et les précédents comme lus', onClick: async () => {
             const ids = list.filter((x) => c.n != null && x.n != null && x.n <= c.n).map((x) => x.id);
             Object.assign(prog, await MR.progress.setRead(m.key, ids, true));

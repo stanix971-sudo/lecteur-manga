@@ -2,7 +2,7 @@
    avec repli sur la copie enregistrée pour s'ouvrir sans connexion. */
 const VERSION = '__BUILD__';
 const CACHE = 'shell-' + VERSION;
-const SHELL = ['./', 'css/app.css', 'js/version.js', 'js/core.js', 'js/net.js', 'js/source-mangadex.js', 'js/source-animesama.js', 'js/source-fmteam.js', 'js/source-asura.js', 'js/source-wp.js', 'js/source-more.js', 'js/native.js', 'js/offline.js', 'js/sync.js', 'js/reviews.js', 'js/reader.js', 'js/app.js', 'manifest.webmanifest', 'icons/icon-192.png'];
+const SHELL = ['./', 'css/app.css', 'js/version.js', 'js/core.js', 'js/groups.js', 'js/net.js', 'js/source-mangadex.js', 'js/source-animesama.js', 'js/source-fmteam.js', 'js/source-asura.js', 'js/source-wp.js', 'js/source-more.js', 'js/native.js', 'js/offline.js', 'js/sync.js', 'js/reviews.js', 'js/reader.js', 'js/app.js', 'manifest.webmanifest', 'icons/icon-192.png'];
 const OLD = new URL('avant/', self.registration.scope).href; // version précédente : jamais mélangée à celle-ci
 const NAV_TIMEOUT = 6000; // réseau présent mais trop lent : on ouvre la copie
 

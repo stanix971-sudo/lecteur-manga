@@ -25,7 +25,8 @@ Application perso pour lire des mangas, manhwas et manhuas, suivre ses séries e
 
 - Bibliothèque, « Reprendre la lecture », historique, nouveautés.
 - Explorer : recherche, populaires, mis à jour, nouveaux, mieux notés, filtres Manga / Manhwa / Manhua.
-- Fiche série : suivre, continuer, chapitres par langue (français en priorité), une version par chapitre, marquer comme lu.
+- Fiche série : suivre, continuer, chapitres par langue (français en priorité), une version par chapitre, marquer comme lu. Elle reste accessible quand le site d'une source est en panne.
+- Un même manga présent sur plusieurs sources est regroupé (d'après ses titres) : une seule carte, avec le choix de la **source** et de la **langue** sur la fiche. La lecture reprend au même numéro de chapitre, et le suivi passe sur la source choisie.
 - Lecteur plein écran :
   - modes **Webtoon** (défilement continu), **Manga ←** (droite → gauche), **BD →** (gauche → droite), **Vertical ↓** (page par page) ; mode mémorisé par série, choix automatique (webtoon pour les manhwas) ;
   - zoom par pincement et double-tap, ajustement écran / largeur / hauteur ;
@@ -96,6 +97,7 @@ web/                 Interface (HTML/CSS/JS sans compilation) publiée sur GitHu
   js/core.js         Stockage local (IndexedDB), réglages, bibliothèque, progression
   js/net.js          Réseau : client HTTP natif dans l'app, proxy optionnel dans un navigateur
   js/source-*.js     Sources (mangadex, animesama, fmteam, asura, wp = sites WordPress/Next.js, more = Ninko Comics et MangaBuddy). Ajouter une source = un nouveau fichier avec la même interface
+  js/groups.js       Regroupement d'un même manga entre les sources
   js/offline.js      Chapitres téléchargés (MangaDex) pour lire sans connexion
   js/version.js      Passage à la version précédente et retour
   js/sync.js         Compte Google et synchronisation entre appareils (fusion, Google Drive)
@@ -112,6 +114,7 @@ android-overrides/   Code Android ajouté (plein écran, traduction, mise à jou
 npx http-server web -p 8080   # aperçu de l'interface
 npm install --no-save playwright && npx playwright install chromium
 npm run test:lecture          # lecteur, bibliothèque, hors connexion, version précédente
+npm run test:sources          # même manga sur plusieurs sources, langues, site en panne
 npm run test:sync             # synchronisation : deux appareils simulés, faux Google Drive
 ```
 

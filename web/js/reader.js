@@ -30,6 +30,9 @@
     return cands.filter((c) => c.n === target).sort((a, b) => rank(a) - rank(b))[0];
   }
 
+  // Langue choisie sur la fiche : la suite se lit dans cette langue.
+  const inLang = (list, cur, lang) => (lang && cur.lang === lang ? list.filter((c) => c.lang === lang) : list);
+
   async function seriesPrefs(key) {
     return (await MR.kv.get('prefs:' + key)) || {};
   }
@@ -49,12 +52,14 @@
 
     if (S && S.chapter && S.chapter.id === r.chapterId && S.key === key) return; // déjà ouvert
     // Chapitre suivant de la même série : la liste est déjà là, inutile de la redemander au site.
-    const known = S && S.key === key && S.chapters.length ? S.chapters : null;
+    const known = S && S.key === key && S.chapters.some((c) => c.id === r.chapterId) ? S.chapters : null;
     teardown();
     root.hidden = false;
     document.body.classList.add('reading');
     MR.native.enterFullscreen();
-    root.innerHTML = '<div class="rd"><div class="rd-loading"><div class="spinner"></div><p>Chargement du chapitre…</p></div></div>';
+    root.innerHTML = '<div class="rd"><div class="rd-loading"><div class="spinner"></div><p>Chargement du chapitre…</p><button class="btn rd-slow" id="rd-series">Voir la fiche</button></div></div>';
+    const toSeries = () => location.replace(MR.link.manga(srcId, r.id));
+    $('#rd-series').onclick = toSeries; // site trop lent : la fiche reste accessible
 
     let manga, chapters, pages;
     try {
@@ -67,11 +72,13 @@
       // Dernier chapitre de la liste déjà connue : un nouveau a pu sortir depuis.
       if (known && !saved && !neighbor(chapters, chapter, 1, s.langs)) chapters = await MR.getChapters(srcId, r.id).catch(() => chapters);
       if (token !== openToken) return;
+      const prefs = await seriesPrefs(key);
+      chapters = inLang(chapters, chapter, prefs.lang);
+      if (token !== openToken) return;
       const pre = saved ? null : takePreload(key, r.chapterId, s.dataSaver);
       const early = pre && (await pre.ready);
       pages = saved ? MR.offline.pages(saved) : early ? pre.pages : await source.pages(r.chapterId, s.dataSaver);
       if (token !== openToken) { if (pre) drop(pre); return; }
-      const prefs = await seriesPrefs(key);
       await MR.sync.settle(2500); // position venue d'un autre appareil
       if (token !== openToken) return;
       const prog = await MR.progress.get(key);
@@ -82,7 +89,7 @@
       else if (cp.page && !cp.read) start = Math.min(cp.page, pages.urls.length - 1);
 
       S = {
-        key, source, srcId, manga, chapters, chapter, pages,
+        key, source, srcId, manga, chapters, chapter, pages, lang: prefs.lang,
         imgs: early ? pre.imgs : new Array(pages.urls.length), objectUrls: early ? pre.objectUrls : [],
         page: start, half: 0, fromEnd: r.page === 'last', mode: prefs.mode || autoMode(manga),
         zoom: 1, ui: true, token, cleanup: [], pre: early ? pre : null,
@@ -94,7 +101,8 @@
       MR.native.volumeKeys(s.volumeKeys);
       // Historique & bibliothèque
       MR.history.push({ key, title: manga.title, cover: manga.cover, chapterId: chapter.id, label: chapter.label, page: start, total: pages.urls.length });
-      if (await MR.library.has(key)) MR.library.update(key, { lastRead: chapter.shortLabel, lastReadAt: Date.now() });
+      const [followed] = await MR.groups.followed(key); // la série peut être suivie sur une autre source
+      if (followed) MR.library.update(followed, { lastRead: chapter.shortLabel, lastReadAt: Date.now() });
       saveProgress(true);
       preloadNext();
     } catch (e) {
@@ -103,10 +111,12 @@
       root.innerHTML = `<div class="rd"><div class="rd-loading">
         <p>${!navigator.onLine ? "Pas de connexion internet, et ce chapitre n'est pas téléchargé." : e && e.cors ? "MangaDex bloque la lecture dans un navigateur. Utilise l'application Android." : 'Impossible de charger ce chapitre.'}</p>
         <button class="btn" id="rd-retry">Réessayer</button>
+        <button class="btn primary" id="rd-series">Voir la fiche</button>
         <button class="btn" id="rd-ext">Ouvrir sur ${esc(source.name)}</button>
         <button class="btn" id="rd-quit">Retour</button></div></div>`;
       $('#rd-retry').onclick = () => { S = null; open(r); };
       $('#rd-ext').onclick = () => MR.native.openExternal(source.chapterUrl(r.chapterId, r.id));
+      $('#rd-series').onclick = toSeries;
       $('#rd-quit').onclick = quit;
     }
   }
@@ -247,7 +257,7 @@
     if (navigator.onLine) MR.getChapters(srcId, id).then((list) => {
       if (!S || S.key !== MR.key(srcId, id) || !list.length) return;
       const langs = MR.settings.get().langs;
-      S.chapters = list;
+      list = S.chapters = inLang(list, S.chapter, S.lang);
       S.next = neighbor(list, S.chapter, 1, langs);
       S.prev = neighbor(list, S.chapter, -1, langs);
       $('#rd-next', root).disabled = !S.next;

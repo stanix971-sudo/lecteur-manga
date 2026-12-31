@@ -221,8 +221,8 @@ await step('Explorer « Toutes » affiche des séries', async () => {
 await step('Recherche sur toutes les sources', async () => {
   await page.fill('#q', 'solo');
   await page.waitForTimeout(800);
-  await waitSel('#results h2.sec');
-  return (await page.$$eval('#results h2.sec', (e) => e.map((x) => x.textContent.trim()).join(' | ')));
+  await waitSel('#results .src-badge');
+  return (await page.$$eval('#results .src-badge', (e) => e.map((x) => x.textContent.trim()).join(' | ')));
 });
 for (const s of ['mangadex', 'animesama', 'fmteam', 'asura', 'poseidon', 'kingofshojo']) {
   await step(`Explorer : source ${s}`, async () => {
