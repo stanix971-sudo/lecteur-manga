@@ -273,8 +273,8 @@ body.reading #app { display: none; }
 /* Panneau des chapitres (depuis la droite) */
 .rd-drawer-wrap { position: absolute; inset: 0; z-index: 25; background: rgba(0,0,0,0); pointer-events: none; transition: background .22s; }
 .rd-drawer-wrap.open { background: rgba(0,0,0,.5); pointer-events: auto; }
-.rd-drawer { position: absolute; top: 0; right: 0; bottom: 0; width: min(84vw, 360px); display: flex; flex-direction: column; background: var(--bg2); color: var(--text); box-shadow: -8px 0 24px rgba(0,0,0,.5); transform: translateX(105%); transition: transform .25s ease; padding: var(--st) var(--sr) 0 0; }
-.rd-drawer-wrap.open .rd-drawer { transform: none; }
+.rd-drawer { position: absolute; top: 0; right: 0; bottom: 0; width: min(84vw, 360px); display: flex; flex-direction: column; background: var(--bg2); color: var(--text); transform: translateX(105%); transition: transform .25s ease; padding: var(--st) var(--sr) 0 0; }
+.rd-drawer-wrap.open .rd-drawer { transform: none; box-shadow: -8px 0 24px rgba(0,0,0,.5); }
 .rd-dr-head { display: flex; align-items: center; gap: 8px; padding: 8px 4px 8px 16px; border-bottom: 1px solid var(--line); flex: none; }
 .rd-dr-head > div { flex: 1; min-width: 0; }
 .rd-dr-list { flex: 1; overflow-y: auto; overscroll-behavior: contain; padding-bottom: var(--sb); }
