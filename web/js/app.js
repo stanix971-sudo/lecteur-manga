@@ -184,50 +184,57 @@
   async function checkNewChapters({ manual = false } = {}) {
     if (checking) return checking;
     checking = (async () => {
+      await MR.groups.ready;
       const libAll = Object.values(await MR.library.all());
-      // Chapitres trouvés en arrière-plan par l'app Android.
-      const bg = await MR.native.pullBackground();
-      let freshCount = 0;
-      if (bg.length) freshCount += await registerUpdates(bg.map((c) => Object.assign({ key: c.key || MR.key('mangadex', c.mangaId) }, c)), libAll);
-      if (!libAll.length) return freshCount;
+      await MR.native.pullBackground(); // déjà notifiés par Android : retrouvés ci-dessous, sur toutes les sources
+      if (!libAll.length) return 0;
       const now = Date.now();
+      let freshCount = 0;
       let failures = 0;
+      let searches = 5; // séries dont on cherche les autres sources, par vérification
 
-      // MangaDex : une seule requête pour toutes les séries.
-      const md = libAll.filter((x) => x.source === 'mangadex');
-      if (md.length) {
-        try {
-          const lastCheck = (await MR.kv.get('lastCheck')) || Math.min(...md.map((x) => x.addedAt));
-          // Une série lue dans une langue choisie sur sa fiche n'est annoncée que dans cette langue.
-          const langs = MR.settings.get().langs;
-          const own = Object.fromEntries(await Promise.all(md.map(async (x) => [x.id, ((await MR.kv.get('prefs:' + x.key)) || {}).lang])));
-          const asked = [...new Set([...langs, ...Object.values(own).filter(Boolean)])];
-          const chs = (await MR.sources.mangadex.newChapters(md.map((x) => x.id), lastCheck - 3600 * 1000, asked))
-            .filter((c) => (own[c.mangaId] ? own[c.mangaId] === c.lang : langs.includes(c.lang)));
-          freshCount += await registerUpdates(chs.map((c) => ({
-            key: MR.key('mangadex', c.mangaId), chapterId: c.id, label: c.label, shortLabel: c.shortLabel, lang: c.lang, group: c.group, num: c.num, at: Date.parse(c.publishAt),
-          })), libAll);
-        } catch (e) { failures++; }
+      // Un manga = la série suivie et ses équivalents sur les autres sources.
+      const mangas = [];
+      for (const [e] of MR.groups.cluster(libAll)) {
+        if (searches && MR.groups.stale(e.key)) {
+          searches--;
+          await MR.groups.find(await getManga(e.source, e.id).catch(() => e)).catch(() => {});
+        }
+        const group = MR.groups.members(e.key);
+        mangas.push({ e, members: group.length ? group : [e] });
       }
 
-      // Autres sources : on compare la liste des chapitres avec la précédente.
-      for (const e of libAll.filter((x) => x.source !== 'mangadex' && MR.sources[x.source])) {
+      // MangaDex : une seule requête pour toutes les séries déjà connues.
+      let recent = null;
+      const mdCheck = await MR.kv.get('mdCheck');
+      const md = mangas.flatMap((x) => x.members).filter((m) => m.source === 'mangadex');
+      const { langs } = MR.settings.get();
+      const chosen = async (key) => ((await MR.kv.get('prefs:' + key)) || {}).lang;
+      if (md.length && mdCheck && now - mdCheck < 3 * 86400000) {
         try {
-          const list = await getChapters(e.source, e.id, true);
-          const knownKey = 'known:' + e.key;
-          const known = await MR.kv.get(knownKey);
-          const ids = list.map((c) => c.id);
-          if (known) {
-            const set = new Set(known);
-            const fresh = list.filter((c) => !set.has(c.id));
-            freshCount += await registerUpdates(fresh.map((c) => ({
-              key: e.key, chapterId: c.id, label: c.label, shortLabel: c.shortLabel, lang: c.lang, group: c.group, num: c.num,
-              at: c.publishAt ? Math.min(Date.parse(c.publishAt) || now, now) : now, force: true,
-            })), libAll);
-          }
-          await MR.kv.set(knownKey, ids);
-        } catch (err) { failures++; }
+          const own = (await Promise.all(mangas.map((x) => chosen(x.e.key)))).filter(Boolean);
+          recent = await MR.sources.mangadex.newChapters(md.map((m) => m.id), mdCheck - 3600 * 1000, [...new Set([...langs, ...own])]);
+        } catch (err) { /* on relit les listes complètes */ }
       }
+      let mdOk = true;
+
+      for (const { e, members } of mangas) {
+        const seen = await seenChapters(members);
+        const lists = [];
+        for (const m of members.filter((x) => MR.sources[x.source])) {
+          try {
+            const isMd = m.source === 'mangadex';
+            const list = isMd && recent && seen.src.has(m.key) ? recent.filter((c) => c.mangaId === m.id) : await getChapters(m.source, m.id, true);
+            if (!isMd) await MR.kv.set('known:' + m.key, list.map((c) => c.id)); // lu par la tâche de fond
+            lists.push({ m, list });
+          } catch (err) { if (m.source === 'mangadex') mdOk = false; }
+        }
+        if (!lists.length) { failures++; continue; }
+        const lang = await chosen(e.key);
+        const allowed = lang ? [lang] : [...langs, ...((MR.sources[e.source] || {}).langs || [])];
+        freshCount += await registerNew(e, lists, seen, allowed, now);
+      }
+      if (mdOk) await MR.kv.set('mdCheck', now);
       await MR.kv.set('lastCheck', now);
       MR.native.syncBackground();
       if (failures && manual) toast(failures + ' série(s) non vérifiée(s) (site indisponible).');
@@ -248,25 +255,37 @@
   }
   MR.checkNewChapters = checkNewChapters;
 
-  async function registerUpdates(items, lib) {
-    const byKey = Object.fromEntries(lib.map((x) => [x.key, x]));
-    const valid = items
-      .filter((c) => byKey[c.key] && (c.force || c.at > byKey[c.key].addedAt))
-      .map((c) => {
-        const e = byKey[c.key];
-        const o = Object.assign({}, c, { title: e.title, cover: e.cover, seen: false });
-        delete o.force;
-        return o;
-      });
-    const fresh = await MR.updates.add(valid);
-    const perKey = {};
-    for (const f of fresh) (perKey[f.key] = perKey[f.key] || new Set()).add(f.num || f.chapterId);
-    for (const [key, set] of Object.entries(perKey)) {
-      const e = byKey[key];
-      e.newCount = (e.newCount || 0) + set.size;
-      await MR.library.update(key, { newCount: e.newCount, lastUpdate: Date.now() });
+  // Chapitres déjà vus d'un manga (numéros, ou identifiants pour les chapitres sans numéro) et sources déjà lues.
+  async function seenChapters(members) {
+    const all = (await Promise.all(members.map((m) => MR.kv.get('seen:' + m.key)))).filter(Boolean);
+    return { nums: new Set(all.flatMap((x) => x.nums)), src: new Set(all.flatMap((x) => x.src)) };
+  }
+  // Annonce une seule fois chaque numéro au-delà du dernier chapitre lu, quelle que soit la source.
+  const MAX_ALERTS = 5; // par manga et par vérification : une source qui rattrape son retard n'inonde pas la liste
+  async function registerNew(e, lists, seen, allowed, now) {
+    const reached = await MR.groups.reached(e.key);
+    const fresh = new Map();
+    const nums = new Set(seen.nums);
+    // La source suivie d'abord : c'est elle qui s'ouvre quand plusieurs ont le chapitre.
+    for (const { m, list } of lists.sort((a, b) => (b.m.key === e.key) - (a.m.key === e.key))) {
+      for (const c of dedupe(list.filter((x) => allowed.includes(x.lang)), allowed)) {
+        const id = c.n != null ? c.n : c.id;
+        nums.add(id);
+        if (seen.nums.has(id) || fresh.has(id)) continue;
+        // Source lue pour la première fois : sans numéro plus grand que l'historique, rien n'est nouveau.
+        const isNew = c.n != null && reached != null ? c.n > reached : seen.src.has(m.key) && (c.n != null || m.key === e.key);
+        if (isNew) fresh.set(id, { key: m.key, chapterId: c.id, label: c.label, shortLabel: c.shortLabel, lang: c.lang, group: c.group, num: c.num, n: c.n,
+          at: c.publishAt ? Math.min(Date.parse(c.publishAt) || now, now) : now, title: e.title, cover: m.cover || e.cover, seen: false });
+      }
     }
-    return fresh.length;
+    const items = [...fresh.values()].sort((a, b) => (b.n ?? 0) - (a.n ?? 0)).slice(0, MAX_ALERTS);
+    const added = await MR.updates.add(items);
+    await MR.kv.set('seen:' + e.key, { nums: [...nums], src: [...new Set([...seen.src, ...lists.map((x) => x.m.key)])] });
+    if (added.length) {
+      const cur = (await MR.library.get(e.key)) || {};
+      await MR.library.update(e.key, { newCount: (cur.newCount || 0) + added.length, lastUpdate: Date.now() });
+    }
+    return added.length;
   }
 
   async function refreshDot() {
@@ -1510,6 +1529,7 @@
     }
     if (MR.reader.isOpen()) {
       MR.reader.close();
+      MR.native.syncBackground(); // le dernier chapitre lu a pu changer
       MR.sync.soon(1500);
     }
     const key = location.hash || '#/';

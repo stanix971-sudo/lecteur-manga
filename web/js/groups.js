@@ -78,6 +78,9 @@
     return members(m.key);
   }
 
+  // Vrai si les autres sources n'ont pas été cherchées depuis longtemps.
+  const stale = (key) => { const gr = groupOf(key); return !gr || Date.now() - (gr.at || 0) >= (gr.failed ? 1 : 7) * DAY; };
+
   // Cherche la série sur les autres sources. onFound est appelé à chaque source trouvée.
   const running = new Map();
   function find(m, { force = false, onFound = () => {} } = {}) {
@@ -88,8 +91,7 @@
   }
   async function search(m, force, onFound) {
     const before = await open(m);
-    const gr0 = groupOf(m.key);
-    if (!force && Date.now() - (gr0.at || 0) < (gr0.failed ? 1 : 7) * DAY) return;
+    if (!force && !stale(m.key)) return;
     const names = namesOf(m);
     before.forEach((x) => names.add(norm(x.title)));
     const titles = titlesOf(m);
@@ -204,5 +206,18 @@
     return { read, last };
   }
 
-  MR.groups = { ready, open, find, split, hint, cluster, members, followed, remember, elsewhere, langsOf, searching: (key) => running.has(key) };
+  // Plus grand numéro lu, toutes sources confondues (null si le manga n'a jamais été lu).
+  async function reached(key) {
+    await ready;
+    const nums = [];
+    for (const k of new Set([key, ...members(key).map((m) => m.key)])) {
+      const [prog, map] = await Promise.all([MR.progress.get(k), MR.kv.get('nums:' + k)]);
+      if (prog.last) nums.push(parseFloat(prog.last.num));
+      for (const [id, c] of Object.entries(prog.chapters)) if (c.read && map && map[id] != null) nums.push(map[id]);
+    }
+    const ok = nums.filter((n) => !isNaN(n));
+    return ok.length ? Math.max(...ok) : null;
+  }
+
+  MR.groups = { ready, stale, reached, open, find, split, hint, cluster, members, followed, remember, elsewhere, langsOf, searching: (key) => running.has(key) };
 })(self);

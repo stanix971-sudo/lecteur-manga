@@ -29,10 +29,12 @@ await ctx.addInitScript(() => {
     mangadex: { langs: null, series: [['md1', "The Soldier's Return", ['Le Retour du soldat'], ['en', 'fr', 'es']], ['md2', "The Soldier's Return (Colored)", [], ['en']]], max: 25 },
     animesama: { langs: ['fr'], series: [['retour', 'Le retour du Soldat !']], max: 28 },
   };
+  window.setMax = (o) => { for (const [k, v] of Object.entries(o)) DATA[k].max = v; };
   window.install = () => {
     for (const k of Object.keys(MR.sources)) if (!DATA[k]) delete MR.sources[k];
     for (const [src, d] of Object.entries(DATA)) {
       const S = MR.sources[src];
+      S.newChapters = async () => [];
       const map = ([id, title, altTitles, availableLangs]) => ({ source: src, id, key: src + ':' + id, title, cover: '', origLang: 'ko', altTitles, availableLangs });
       const guard = () => { if (window.broken.has(src)) throw new Error('site en panne'); };
       S.search = async (q) => {
@@ -69,6 +71,7 @@ const go = (h) => page.evaluate((x) => { location.hash = x; }, h);
 const text = (s) => page.textContent(s);
 const waitText = (s, t) => page.waitForFunction(([a, b]) => ((document.querySelector(a) || {}).textContent || '').includes(b), [s, t]);
 const setBroken = (l) => page.evaluate((x) => { window.broken = new Set(x); }, l);
+const setMax = (o) => page.evaluate((x) => window.setMax(x), o);
 const lib = () => page.evaluate(async () => Object.keys(await MR.library.all()).sort());
 const NINKO = '#/manga/ninkocomics/%2Fcomic%2Fsoldier%2F';
 
@@ -178,8 +181,40 @@ try {
     assert.ok(cards.some((c) => /Colored/.test(c)), cards.join(' / '));
   });
 
+  await test('alertes : tout chapitre au-delà du dernier lu, sur n’importe quelle source, une seule fois', async () => {
+    const check = () => page.evaluate(() => MR.checkNewChapters());
+    const nums = () => page.evaluate(async () => (await MR.updates.all()).map((u) => u.key.split(':')[0] + ' ' + u.num).sort());
+    // État de départ : suivi sur Ninko (23 chapitres), lu jusqu'au 23 ; Asura en a 30.
+    await page.evaluate(async () => {
+      for (const k of Object.keys(await MR.library.all())) await MR.library.remove(k);
+      for (const k of (await MR.kv.keys()).filter((x) => /^(seen|prog|prefs|nums):|^mdCheck$/.test(x))) await MR.kv.del(k);
+      await MR.updates.clear();
+      await MR.library.add({ key: 'ninkocomics:/comic/soldier/', source: 'ninkocomics', id: '/comic/soldier/', title: "The Soldier's Return", cover: '' });
+      await MR.progress.savePage('ninkocomics:/comic/soldier/', { id: 'x23', num: '23', label: 'Chapitre 23' }, 2, 3);
+    });
+    await setMax({ ninkocomics: 23, asura: 24, mangadex: 20 });
+    assert.equal(await check(), 1);
+    assert.deepEqual(await nums(), ['asura 24']); // premier passage : comparé à l'historique
+    assert.equal(await check(), 0);
+    await setMax({ ninkocomics: 24, asura: 24 }); // la source suivie rattrape : déjà annoncé
+    assert.equal(await check(), 0);
+    await setMax({ ninkocomics: 25, asura: 25 }); // les deux en même temps : une alerte, sur la source suivie
+    assert.equal(await check(), 1);
+    assert.deepEqual(await nums(), ['asura 24', 'ninkocomics 25']);
+    await setBroken(['ninkocomics']); // la source suivie en panne n'empêche pas l'alerte
+    await setMax({ asura: 60 }); // rattrapage massif : limité
+    assert.equal(await check(), 5);
+    await setBroken([]);
+    // Suivi sans avoir rien lu : rien au départ, puis les sorties de toutes les sources.
+    await page.evaluate(async () => { await MR.updates.clear(); await MR.library.add({ key: 'asura:twin', source: 'asura', id: 'twin', title: 'Twin', cover: '' }); });
+    assert.equal(await check(), 0);
+    await setMax({ asura: 61 });
+    await check();
+    assert.deepEqual(await page.evaluate(async () => (await MR.updates.all()).map((u) => u.key + ' ' + u.num).sort()), ['asura:soldier 61', 'asura:twin 61']);
+  });
+
   await test('ne plus suivre retire le manga de toutes ses sources', async () => {
-    await page.evaluate(() => MR.library.add({ key: 'ninkocomics:/comic/soldier/', source: 'ninkocomics', id: '/comic/soldier/', title: "The Soldier's Return", cover: '' }));
+    await page.evaluate(async () => { await MR.library.remove('asura:twin'); await MR.library.add({ key: 'asura:soldier', source: 'asura', id: 'soldier', title: 'The Soldier’s Return', cover: '' }); });
     assert.equal((await lib()).length, 2);
     await go('#/'); await page.waitForSelector('#lib-grid .card');
     assert.equal((await page.$$('#lib-grid .card')).length, 1);

@@ -27,6 +27,7 @@ Application perso pour lire des mangas, manhwas et manhuas, suivre ses séries e
 - Explorer : recherche, populaires, mis à jour, nouveaux, mieux notés, filtres Manga / Manhwa / Manhua.
 - Fiche série : suivre, continuer, chapitres par langue (français en priorité), une version par chapitre, marquer comme lu. Elle reste accessible quand le site d'une source est en panne.
 - Un même manga présent sur plusieurs sources est regroupé (d'après ses titres) : une seule carte, avec le choix de la **source** et de la **langue** sur la fiche. La lecture reprend au même numéro de chapitre, et le suivi passe sur la source choisie.
+- Nouveaux chapitres : pour chaque série suivie, toutes ses sources sont vérifiées et comparées au dernier chapitre lu ; un même numéro n'est annoncé qu'une fois. App fermée, les notifications se limitent à MangaDex, Anime-Sama et FMTeam.
 - Lecteur plein écran :
   - modes **Webtoon** (défilement continu), **Manga ←** (droite → gauche), **BD →** (gauche → droite), **Vertical ↓** (page par page) ; mode mémorisé par série, choix automatique (webtoon pour les manhwas) ;
   - zoom par pincement et double-tap, ajustement écran / largeur / hauteur ;
@@ -115,6 +116,7 @@ npx http-server web -p 8080   # aperçu de l'interface
 npm install --no-save playwright && npx playwright install chromium
 npm run test:lecture          # lecteur, bibliothèque, hors connexion, version précédente
 npm run test:sources          # même manga sur plusieurs sources, langues, site en panne
+npm run test:fond             # notifications quand l'app est fermée
 npm run test:sync             # synchronisation : deux appareils simulés, faux Google Drive
 ```
 
